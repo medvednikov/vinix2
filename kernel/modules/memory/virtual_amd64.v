@@ -5,24 +5,11 @@ import lib
 import limine
 import x86.cpu
 
-fn C.text_start()
-fn C.text_end()
-fn C.rodata_start()
-fn C.rodata_end()
-fn C.data_start()
-fn C.data_end()
-
-pub const pte_present = u64(1) << 0
-pub const pte_writable = u64(1) << 1
-pub const pte_user = u64(1) << 2
-pub const pte_noexec = u64(1) << 63
 pub const pte_flags_mask = ~(u64(0xfff) | pte_present | pte_writable | pte_user | pte_noexec)
 
 __global (
 	la57 = bool(false)
 )
-
-fn C.get_kernel_end_addr() u64
 
 pub fn new_pagemap() &Pagemap {
 	mut top_level := &u64(pmm_alloc(1))
@@ -240,16 +227,6 @@ __global (
 		min_mode: limine.limine_paging_mode_x86_64_4lvl
 	}
 )
-
-fn map_kernel_span(virt u64, phys u64, len u64, flags u64) {
-	aligned_len := lib.align_up(len, page_size)
-
-	print('vmm: Kernel: Mapping 0x${phys:x} to 0x${virt:x}, length: 0x${aligned_len:x}\n')
-
-	for i := u64(0); i < aligned_len; i += page_size {
-		kernel_pagemap.map_page(virt + i, phys + i, flags) or { panic('vmm init failure') }
-	}
-}
 
 pub fn vmm_init() {
 	if paging_mode_req.response != unsafe { nil } {

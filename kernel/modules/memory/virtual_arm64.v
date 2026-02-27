@@ -5,20 +5,6 @@ import lib
 import limine
 import aarch64.cpu
 
-fn C.text_start()
-fn C.text_end()
-fn C.rodata_start()
-fn C.rodata_end()
-fn C.data_start()
-fn C.data_end()
-
-// Portable PTE flag names. Callers use these consistently; the ARM64
-// map_page implementation translates them into the ARM64 PTE format.
-pub const pte_present = u64(1) << 0
-pub const pte_writable = u64(1) << 1
-pub const pte_user = u64(1) << 2
-pub const pte_noexec = u64(1) << 63
-
 // ARM64 output address mask: bits [47:12]
 pub const pte_flags_mask = u64(0x0000_FFFF_FFFF_F000)
 
@@ -32,8 +18,6 @@ const arm64_pte_pxn = u64(1) << 53
 const arm64_pte_uxn = u64(1) << 54
 const arm64_pte_attr_normal = u64(0) << 2 // MAIR index 0
 const arm64_pte_table = u64(0b11)
-
-fn C.get_kernel_end_addr() u64
 
 // Translate portable flags into an ARM64 L3 page descriptor.
 fn portable_to_arm64_pte(phys u64, flags u64) u64 {
@@ -220,14 +204,6 @@ __global (
 		min_mode: limine.limine_paging_mode_aarch64_4lvl
 	}
 )
-
-fn map_kernel_span(virt u64, phys u64, len u64, flags u64) {
-	aligned_len := lib.align_up(len, page_size)
-	print('vmm: Kernel: Mapping 0x${phys:x} to 0x${virt:x}, length: 0x${aligned_len:x}\n')
-	for i := u64(0); i < aligned_len; i += page_size {
-		kernel_pagemap.map_page(virt + i, phys + i, flags) or { panic('vmm init failure') }
-	}
-}
 
 pub fn vmm_init() {
 	kernel_pagemap.top_level = pmm_alloc(1)

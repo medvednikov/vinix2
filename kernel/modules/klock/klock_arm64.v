@@ -1,7 +1,7 @@
 module klock
 
 // AArch64 spinlock implementation using WFE for power-efficient spinning.
-// This file provides the same API as klock.v but for ARM64.
+// This file provides the same API as klock_amd64.v but for ARM64.
 // The build system selects between this and the x86 version.
 
 import katomic

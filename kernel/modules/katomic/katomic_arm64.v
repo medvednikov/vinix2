@@ -1,7 +1,7 @@
 module katomic
 
 // AArch64 atomic operations using LSE atomics and LDXR/STXR.
-// This file provides the same API as katomic.v but for ARM64.
+// This file provides the same API as katomic_amd64.v but for ARM64.
 // The build system selects between this and the x86 version.
 
 pub fn bts[T](mut var T, bit u8) bool {
