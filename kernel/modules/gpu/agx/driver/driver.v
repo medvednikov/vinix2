@@ -12,10 +12,8 @@ import gpu.agx.hw
 import gpu.agx.regs
 import gpu.agx.mmu
 import gpu.agx.event
-import gpu.agx.buffer
 import gpu.dcp
 import drm
-import drm.ioctl
 import apple.rtkit
 import apple.dart
 import devicetree
@@ -91,35 +89,33 @@ pub fn initialise() {
 	println('agx: DART IOMMU initialized')
 
 	// Step 5: Init UAT manager
-	// The TTBAT base is at a fixed offset within the GPU register block
 	ttbat_base := gpu_base + 0x100000
 	_ := mmu.new_manager(ttbat_base) or {
 		println('agx: Failed to initialize UAT manager')
 		return
 	}
 
-	// Step 6: Init GPU resources (event manager, buffer manager)
-	// Allocate stamp memory for event tracking
-	stamp_pages := u64(mmu.uat_num_contexts) // enough pages for stamps
+	// Step 6: Init GPU resources (event manager)
+	stamp_pages := u64(mmu.uat_num_contexts)
 	stamp_phys := u64(memory.pmm_alloc(stamp_pages))
 	if stamp_phys == 0 {
 		println('agx: Failed to allocate stamp memory')
 		return
 	}
-	stamp_va := u64(0x10_0000) // fixed VA for stamp region
+	stamp_va := u64(0x10_0000)
 	gpu_event_mgr := event.new_event_manager(stamp_va, stamp_phys)
 	_ = gpu_event_mgr
 
-	// Step 7: Create RTKit for GPU ASC
-	// (RTKit is created inside GpuManager)
+	// Step 7: Create GPU resources, RTKit, and GpuManager
+	gpu_res := regs.new_resources(gpu_base)
+	gpu_rtk := rtkit.new_rtkit(asc_base, 'agx')
 
-	// Step 8: Create GpuManager
-	mut mgr := gpu.new_gpu_manager(gpu_base, asc_base, dart_base) or {
+	mut mgr := gpu.new_gpu_manager(&gpu_res, &cfg, &gpu_rtk, &gpu_dart) or {
 		println('agx: Failed to create GPU manager')
 		return
 	}
 
-	// Step 9: Init GPU (RTKit boot, firmware init)
+	// Step 8: Init GPU (RTKit boot, firmware init)
 	if !mgr.init() {
 		println('agx: GPU initialization failed')
 		return

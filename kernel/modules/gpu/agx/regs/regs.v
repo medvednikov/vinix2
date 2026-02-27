@@ -6,6 +6,7 @@ module regs
 
 import aarch64.kio
 import aarch64.cpu
+import memory
 
 // Register block offsets from GPU base
 pub const sgx_base = u64(0x2000000)

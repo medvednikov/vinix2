@@ -7,7 +7,7 @@ import memory
 import katomic
 import sched
 
-pub fn initialise(smp_info &limine.LimineSMPInfo) {
+pub fn initialise(smp_info &limine.LimineSMPInfoAArch64) {
 	mut cpu_local := unsafe { &cpulocal.Local(smp_info.extra_argument) }
 	cpu_number := cpu_local.cpu_number
 

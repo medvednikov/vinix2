@@ -9,6 +9,7 @@ module channel
 
 import klock
 import katomic
+import memory
 
 // Channel type indices
 pub const channel_device_ctrl = u32(0)

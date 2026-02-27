@@ -144,23 +144,38 @@ pub fn (mut mgr GpuManager) init() bool {
 }
 
 fn (mut mgr GpuManager) init_firmware_data() bool {
-	// Allocate shared memory for init data
-	initdata := alloc.alloc_shared(0x10000) or {
+	// Allocate physical memory for init data (4 pages = 16KB)
+	initdata_phys := u64(memory.pmm_alloc(4))
+	if initdata_phys == 0 {
+		C.printf(c'agx: Failed to allocate initdata memory\n')
 		return false
 	}
+	initdata_size := u64(0x10000)
 
-	mgr.initdata_phys = initdata.phys
+	// Zero-initialise
+	unsafe {
+		C.memset(voidptr(initdata_phys + higher_half), 0, initdata_size)
+	}
+
+	mgr.initdata_phys = initdata_phys
 
 	// Map into GPU VA space via DART
-	mgr.gpu_dart.map(initdata.phys, initdata.phys, initdata.size)
+	mgr.gpu_dart.map(initdata_phys, initdata_phys, initdata_size)
 
-	// Map into kernel GPU context
-	mut kernel_ctx := mmu.get_kernel_context()
-	mgr.initdata_va = kernel_ctx.alloc_and_map(initdata.phys, initdata.size,
-		0x43) or {
+	// Allocate a VA from the shared heap and map via the kernel page table
+	initdata_va := mgr.allocs.alloc(initdata_size, alloc.gpu_page_size) or {
+		C.printf(c'agx: Failed to allocate initdata VA\n')
 		return false
 	}
 
+	if uat_mgr != unsafe { nil } {
+		if !uat_mgr.map_kernel(initdata_va, initdata_phys, initdata_size, 0x43) {
+			C.printf(c'agx: Failed to map initdata into kernel UAT\n')
+			return false
+		}
+	}
+
+	mgr.initdata_va = initdata_va
 	return true
 }
 

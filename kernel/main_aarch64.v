@@ -14,9 +14,8 @@ import aarch64.pmgr
 import aarch64.smp
 import aarch64.pcie
 import devicetree
-import apple.rtkit
-import apple.mailbox
-import apple.dart
+import gpu.agx.driver as agx_driver
+import gpu.dcp
 import initramfs
 import fs
 import sched
@@ -85,9 +84,9 @@ fn kmain_thread() {
 	console.initialise()
 	serial.initialise()
 
-	// GPU and DCP initialization would go here:
-	// gpu_agx.initialise()
-	// dcp.initialise()
+	// GPU and DCP initialization
+	agx_driver.initialise()
+	// DCP display init is handled via the device tree by agx_driver
 
 	userland.start_program(false, vfs_root, '/sbin/init', ['/sbin/init'], [], '/dev/console',
 		'/dev/console', '/dev/console') or { panic('Could not start init process') }

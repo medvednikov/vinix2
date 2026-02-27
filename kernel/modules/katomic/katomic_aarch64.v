@@ -4,7 +4,7 @@ module katomic
 // This file provides the same API as katomic.v but for ARM64.
 // The build system selects between this and the x86 version.
 
-pub fn bts_aarch64[T](mut var T, bit u8) bool {
+pub fn bts[T](mut var T, bit u8) bool {
 	mask := unsafe { T(1) << bit }
 	mut old := unsafe { T(0) }
 	unsafe {
@@ -19,7 +19,7 @@ pub fn bts_aarch64[T](mut var T, bit u8) bool {
 	return old & mask != 0
 }
 
-pub fn btr_aarch64[T](mut var T, bit u8) bool {
+pub fn btr[T](mut var T, bit u8) bool {
 	mask := unsafe { T(1) << bit }
 	nmask := ~mask
 	mut old := unsafe { T(0) }
@@ -35,7 +35,7 @@ pub fn btr_aarch64[T](mut var T, bit u8) bool {
 	return old & mask != 0
 }
 
-pub fn cas_aarch64[T](mut here T, _ifthis T, writethis T) bool {
+pub fn cas[T](mut here T, _ifthis T, writethis T) bool {
 	mut ifthis := _ifthis
 	unsafe {
 		asm volatile aarch64 {
@@ -49,7 +49,7 @@ pub fn cas_aarch64[T](mut here T, _ifthis T, writethis T) bool {
 	return ifthis == _ifthis
 }
 
-pub fn inc_aarch64[T](mut var T) T {
+pub fn inc[T](mut var T) T {
 	mut ret := unsafe { T(0) }
 	one := unsafe { T(1) }
 	unsafe {
@@ -64,7 +64,7 @@ pub fn inc_aarch64[T](mut var T) T {
 	return ret
 }
 
-pub fn dec_aarch64[T](mut var T) bool {
+pub fn dec[T](mut var T) bool {
 	mut old := unsafe { T(0) }
 	neg_one := unsafe { T(-1) }
 	unsafe {
@@ -79,7 +79,7 @@ pub fn dec_aarch64[T](mut var T) bool {
 	return old + neg_one != 0
 }
 
-pub fn store_aarch64[T](mut var T, value T) {
+pub fn store[T](mut var T, value T) {
 	unsafe {
 		asm volatile aarch64 {
 			stlr value, [var]
@@ -90,7 +90,7 @@ pub fn store_aarch64[T](mut var T, value T) {
 	}
 }
 
-pub fn load_aarch64[T](var &T) T {
+pub fn load[T](var &T) T {
 	mut ret := unsafe { T(0) }
 	unsafe {
 		asm volatile aarch64 {

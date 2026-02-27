@@ -431,3 +431,39 @@ pub mut:
 // AArch64 paging mode constants
 pub const limine_paging_mode_aarch64_4lvl = 0
 pub const limine_paging_mode_aarch64_5lvl = 1
+
+// AArch64 SMP info/response types
+// On AArch64 the Limine SMP protocol uses MPIDR instead of LAPIC ID
+// and GIC interface number instead of LAPIC ID in per-CPU info.
+
+pub struct LimineSMPInfoAArch64 {
+pub mut:
+	processor_id   u32
+	gic_iface_no   u32
+	mpidr          u64
+	goto_address   fn (&LimineSMPInfoAArch64) = unsafe { nil }
+	extra_argument u64
+}
+
+pub struct LimineSMPResponseAArch64 {
+pub mut:
+	revision  u64
+	flags     u32
+	pad       u32
+	bsp_mpidr u64
+	cpu_count u64
+	cpus      &&LimineSMPInfoAArch64
+}
+
+pub struct LimineSMPRequestAArch64 {
+pub mut:
+	id       [4]u64 = [
+	u64(0xc7b1dd30df4c8b88),
+	0x0a82e883a194f07b,
+	0x95a67b819a1b857e,
+	0xa0b61b723b6a73e0,
+]!
+	revision u64
+	response &LimineSMPResponseAArch64
+	flags    u64
+}

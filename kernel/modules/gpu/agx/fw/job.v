@@ -5,7 +5,8 @@ module fw
 // individual vertex/fragment/compute commands for submission to the
 // firmware work queue. Byte-accurate layout for firmware version 12.3.0.
 
-import gpu.agx.workqueue
+// Must match workqueue.max_job_slots
+const fw_max_job_slots = 127
 
 // Firmware job descriptor -- wraps a pointer to a command and
 // carries scheduling metadata (priority, stamps, completion tags).
@@ -36,5 +37,5 @@ pub struct FwJobList {
 pub mut:
 	count u32
 	pad   u32
-	jobs  [workqueue.max_job_slots]FwJob // max_job_slots entries
+	jobs  [fw_max_job_slots]FwJob
 }

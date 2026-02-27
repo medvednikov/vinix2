@@ -14,7 +14,7 @@ __global (
 @[_linker_section: '.requests']
 @[cinit]
 __global (
-	volatile smp_req = limine.LimineSMPRequest{
+	volatile smp_req = limine.LimineSMPRequestAArch64{
 		flags:    0
 		response: unsafe { nil }
 	}
