@@ -1,0 +1,93 @@
+#!/bin/bash
+# Fast build + run cycle for Vinix aarch64 in QEMU
+# Usage: ./run-aarch64.sh [--no-build] [--serial]
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+KERNEL_DIR="$SCRIPT_DIR/kernel"
+BOOT_DIR="$SCRIPT_DIR/boot-image"
+BOOT_DISK="$BOOT_DIR/boot.img"
+OVMF_VARS="$BOOT_DIR/efivars.fd"
+
+NO_BUILD=0
+SERIAL_ONLY=0
+for arg in "$@"; do
+    case "$arg" in
+        --no-build) NO_BUILD=1 ;;
+        --serial)   SERIAL_ONLY=1 ;;
+    esac
+done
+
+# ── Build kernel ──
+if [ "$NO_BUILD" -eq 0 ]; then
+    echo "==> Building kernel..."
+    make -C "$KERNEL_DIR" CC=clang ARCH=aarch64 -j$(sysctl -n hw.ncpu) 2>&1 | tail -3
+fi
+
+if [ ! -f "$KERNEL_DIR/bin/vinix" ]; then
+    echo "ERROR: kernel/bin/vinix not found. Build failed?"
+    exit 1
+fi
+
+mkdir -p "$BOOT_DIR"
+
+# ── Find UEFI firmware from QEMU installation ──
+OVMF=$(find /opt/homebrew -name "edk2-aarch64-code.fd" 2>/dev/null | head -1)
+if [ -z "$OVMF" ]; then
+    echo "ERROR: edk2-aarch64-code.fd not found."
+    echo "Install: brew install qemu"
+    exit 1
+fi
+
+# ── Create EFI vars file (once) ──
+if [ ! -f "$OVMF_VARS" ]; then
+    # Must match firmware size expectations (64MB)
+    dd if=/dev/zero of="$OVMF_VARS" bs=1m count=64 2>/dev/null
+fi
+
+# ── Create/update boot disk (fast: only mcopy the kernel) ──
+if [ ! -f "$BOOT_DISK" ]; then
+    echo "==> Creating boot disk image (one-time)..."
+    dd if=/dev/zero of="$BOOT_DISK" bs=1m count=64 2>/dev/null
+    mformat -F -i "$BOOT_DISK" ::
+    mmd -i "$BOOT_DISK" ::/EFI
+    mmd -i "$BOOT_DISK" ::/EFI/BOOT
+    mmd -i "$BOOT_DISK" ::/boot
+
+    LIMINE_EFI="$BOOT_DIR/limine-bin/BOOTAA64.EFI"
+    if [ ! -f "$LIMINE_EFI" ]; then
+        echo "ERROR: BOOTAA64.EFI not found at $LIMINE_EFI"
+        exit 1
+    fi
+    mcopy -i "$BOOT_DISK" "$LIMINE_EFI" ::/EFI/BOOT/BOOTAA64.EFI
+
+    mcopy -i "$BOOT_DISK" "$SCRIPT_DIR/build-support/limine.conf" ::/boot/limine.conf
+
+    tar cf /tmp/vinix-initramfs.tar --files-from /dev/null
+    mcopy -i "$BOOT_DISK" /tmp/vinix-initramfs.tar ::/boot/initramfs.tar
+fi
+
+# ── Update kernel (the only step on rebuilds) ──
+echo "==> Copying kernel to boot disk..."
+mcopy -o -i "$BOOT_DISK" "$KERNEL_DIR/bin/vinix" ::/boot/vinix
+
+# ── Launch QEMU ──
+echo "==> Starting QEMU (Ctrl-A X to quit)..."
+
+DISPLAY_FLAGS="-device ramfb"
+if [ "$SERIAL_ONLY" -eq 1 ]; then
+    DISPLAY_FLAGS="-nographic"
+fi
+
+exec qemu-system-aarch64 \
+    -machine virt \
+    -accel hvf \
+    -cpu host \
+    -m 512 \
+    -smp 2 \
+    -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
+    -drive if=pflash,format=raw,file="$OVMF_VARS" \
+    -drive format=raw,file="$BOOT_DISK" \
+    $DISPLAY_FLAGS \
+    -serial stdio \
+    -no-reboot
