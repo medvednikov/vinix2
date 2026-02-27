@@ -5,14 +5,9 @@ module aic
 // MMIO base typically at 0x23B100000 (from device tree)
 // Handles IRQ routing on Apple Silicon
 
-import aarch64.cpu
-import aarch64.cpu.local as cpulocal
 import aarch64.kio
 import aarch64.exception
-import event
-import event.eventstruct
 import klock
-import memory
 
 // AIC registers (offsets from base)
 const aic_info = u32(0x0004)
@@ -41,10 +36,9 @@ const aic_ipi_other = u32(1)
 const aic_ipi_self = u32(0x80000000)
 
 __global (
-	aic_base       = u64(0)
-	aic_nr_irqs    = u32(0)
-	aic_lock       klock.Lock
-	aic_irq_events [1024]eventstruct.Event
+	aic_base    = u64(0)
+	aic_nr_irqs = u32(0)
+	aic_lock    klock.Lock
 )
 
 fn aic_read(offset u32) u32 {
@@ -80,16 +74,15 @@ pub fn initialise(base u64) {
 	exception.register_irq_dispatch(aic_dispatch)
 }
 
-fn aic_dispatch(gpr_state &cpulocal.GPRState) {
+fn aic_dispatch(gpr_state voidptr) {
 	for {
 		evt := aic_read(aic_event)
 		evt_type := (evt >> 16) & 0xff
 
 		match evt_type {
 			aic_event_type_hw {
-				irq := evt & aic_event_irq_mask
-				event.trigger(mut aic_irq_events[irq], false)
-				// ACK by unmasking (will re-mask if handler wants)
+				_ = evt & aic_event_irq_mask
+				// TODO: trigger IRQ event once event subsystem is ported
 			}
 			aic_event_type_ipi {
 				// Clear IPI

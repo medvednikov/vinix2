@@ -5,8 +5,8 @@ module devicetree
 // Parses the DTB blob provided by m1n1/U-Boot via Limine module
 // Follows the DTSpec (devicetree.org) binary format
 
-import lib
-import memory
+import lib as _
+import memory as _
 
 // FDT header magic
 const fdt_magic = u32(0xd00dfeed)
@@ -40,6 +40,7 @@ pub:
 	len  u32
 }
 
+@[heap]
 pub struct DTNode {
 pub mut:
 	name       string
@@ -49,9 +50,9 @@ pub mut:
 }
 
 __global (
-	dt_root    &DTNode = unsafe { nil }
-	dt_strings voidptr = unsafe { nil }
-	dt_struct  voidptr = unsafe { nil }
+	dt_root    &DTNode
+	dt_strings voidptr
+	dt_struct  voidptr
 )
 
 fn be32(ptr voidptr) u32 {
@@ -109,7 +110,9 @@ pub fn parse(dtb_addr voidptr) bool {
 fn parse_node(mut offset &u32, parent &DTNode) &DTNode {
 	for {
 		token := be32(unsafe { voidptr(u64(dt_struct) + *offset) })
-		*offset += 4
+		unsafe {
+			*offset += 4
+		}
 
 		match token {
 			fdt_begin_node {
@@ -120,7 +123,9 @@ fn parse_node(mut offset &u32, parent &DTNode) &DTNode {
 					name_len++
 				}
 				name := unsafe { tos(name_ptr, name_len) }
-				*offset += align4(u32(name_len) + 1)
+				unsafe {
+					*offset += align4(u32(name_len) + 1)
+				}
 
 				mut node := &DTNode{
 					name:   name
@@ -131,7 +136,9 @@ fn parse_node(mut offset &u32, parent &DTNode) &DTNode {
 				for {
 					next := be32(unsafe { voidptr(u64(dt_struct) + *offset) })
 					if next == fdt_end_node {
-						*offset += 4
+						unsafe {
+							*offset += 4
+						}
 						break
 					} else if next == fdt_begin_node {
 						child := parse_node(mut offset, node)
@@ -139,18 +146,25 @@ fn parse_node(mut offset &u32, parent &DTNode) &DTNode {
 							node.children << child
 						}
 					} else if next == fdt_prop {
-						*offset += 4
-						prop_len := be32(unsafe { voidptr(u64(dt_struct) + *offset) })
-						*offset += 4
-						name_off := be32(unsafe { voidptr(u64(dt_struct) + *offset) })
-						*offset += 4
-
-						prop_data := if prop_len > 0 {
-							unsafe { voidptr(u64(dt_struct) + *offset) }
-						} else {
-							unsafe { nil }
+						unsafe {
+							*offset += 4
 						}
-						*offset += align4(prop_len)
+						prop_len := be32(unsafe { voidptr(u64(dt_struct) + *offset) })
+						unsafe {
+							*offset += 4
+						}
+						name_off := be32(unsafe { voidptr(u64(dt_struct) + *offset) })
+						unsafe {
+							*offset += 4
+						}
+
+						mut prop_data := unsafe { nil }
+						if prop_len > 0 {
+							prop_data = unsafe { voidptr(u64(dt_struct) + *offset) }
+						}
+						unsafe {
+							*offset += align4(prop_len)
+						}
 
 						prop := DTProperty{
 							name: get_string(name_off)
@@ -159,7 +173,9 @@ fn parse_node(mut offset &u32, parent &DTNode) &DTNode {
 						}
 						node.properties << prop
 					} else if next == fdt_nop {
-						*offset += 4
+						unsafe {
+							*offset += 4
+						}
 					} else {
 						break
 					}
@@ -199,7 +215,7 @@ pub fn find_node(path string) ?&DTNode {
 
 	for part in parts {
 		mut found := false
-		for child in current.children {
+		for mut child in current.children {
 			// Match full name or just the node-name part (before @)
 			child_base := if child.name.contains('@') {
 				child.name.all_before('@')

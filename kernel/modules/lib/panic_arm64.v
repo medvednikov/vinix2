@@ -1,6 +1,5 @@
 module lib
 
-import aarch64.aic
 import aarch64.cpu.local as cpulocal
 import aarch64.cpu
 
@@ -10,14 +9,8 @@ pub fn kpanic(gpr_state &cpulocal.GPRState, message charptr) {
 
 	cpu.interrupt_toggle(false)
 
-	if smp_ready {
-		for cpu_local in cpu_locals {
-			if cpulocal.current().cpu_number == cpu_local.cpu_number {
-				continue
-			}
-			aic.send_ipi(u32(cpu_local.cpu_number))
-		}
-	}
+	// TODO: Send IPIs to halt other CPUs once AIC IPI support
+	// is available without creating an import cycle (lib -> aic -> exception -> lib)
 
 	cpu_number := if smp_ready { cpulocal.current().cpu_number } else { 0 }
 

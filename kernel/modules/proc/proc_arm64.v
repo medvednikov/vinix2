@@ -51,6 +51,6 @@ pub fn current_thread() &Thread {
 	return unsafe { &Thread(per_cpu_current_thread[cpu_num]) }
 }
 
-pub fn set_current_thread(cpu_num u64, thread &Thread) {
-	per_cpu_current_thread[cpu_num] = voidptr(thread)
+pub fn set_current_thread(cpu_num u64, thrd &Thread) {
+	per_cpu_current_thread[cpu_num] = voidptr(thrd)
 }

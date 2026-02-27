@@ -73,14 +73,18 @@ override CFLAGS += \
     -march=armv8.4-a \
     -mgeneral-regs-only
 
-# Internal linker flags for AArch64.
-override LDFLAGS += \
-    -Wl,-m,aarch64elf \
-    -Wl,--build-id=none \
-    -nostdlib \
-    -static \
+# On macOS, clang injects platform flags that break bare-metal ELF linking.
+# Use ld.lld directly for AArch64 linking.
+LD_AARCH64 := ld.lld
+
+# Internal linker flags for AArch64 (passed directly to ld.lld, not via clang).
+override LDFLAGS_DIRECT += \
+    -m aarch64elf \
+    --build-id=none \
+    --nostdlib \
+    --static \
     -z max-page-size=0x1000 \
-    -Wl,--gc-sections \
+    --gc-sections \
     -T linker-aarch64.ld
 
 override CPPFLAGS += -D__AARCH64__
@@ -167,15 +171,22 @@ endif
 # Exclude arch-specific modules not matching the target architecture.
 ifeq ($(ARCH),aarch64)
 override VFILES := $(shell find -L * -type f -name '*.v' \
+    ! -path 'obj/*' \
     ! -path 'modules/x86/*' \
     ! -path 'modules/acpi/*' \
     ! -path 'modules/uacpi/*' \
-    ! -path 'modules/dev/*' \
-    ! -path 'modules/time/*' \
+    ! -path 'modules/dev/ata/*' \
+    ! -path 'modules/dev/console/*' \
+    ! -path 'modules/dev/hda/*' \
+    ! -path 'modules/dev/mouse/*' \
+    ! -path 'modules/dev/nvme/*' \
+    ! -path 'modules/dev/random/*' \
+    ! -path 'modules/dev/serial/*' \
+    ! -path 'modules/time/pit.v' \
+    ! -path 'modules/time/sys/*' \
     ! -path 'modules/syscall/*' \
     ! -path 'modules/userland/*' \
-    ! -path 'modules/event/*' \
-    ! -name 'main.v' \
+    ! -path 'modules/event/event.v' \
     ! -name 'katomic.v' \
     ! -name 'klock.v' \
     ! -name '*_amd64.v' \
@@ -185,6 +196,7 @@ override ASFILES := $(shell cd asm && find -L * -type f -name '*.S' \
     | LC_ALL=C sort)
 else
 override VFILES := $(shell find -L * -type f -name '*.v' \
+    ! -path 'obj/*' \
     ! -path 'modules/aarch64/*' \
     ! -path 'modules/apple/*' \
     ! -path 'modules/devicetree/*' \
@@ -222,11 +234,17 @@ cc-runtime-$(ARCH)/cc-runtime.a: GNUmakefile cc-runtime/*
 # Link rules for the final executable.
 bin/$(OUTPUT): GNUmakefile $(if $(filter aarch64,$(ARCH)),linker-aarch64.ld,linker.ld) obj/blob.c.o $(OBJ) cc-runtime-$(ARCH)/cc-runtime.a
 	mkdir -p "$$(dirname $@)"
+ifeq ($(ARCH),aarch64)
+	$(LD_AARCH64) $(LDFLAGS_DIRECT) obj/blob.c.o $(OBJ) cc-runtime-$(ARCH)/cc-runtime.a -o $@
+else
 	$(CC) $(CFLAGS) $(LDFLAGS) obj/blob.c.o $(OBJ) cc-runtime-$(ARCH)/cc-runtime.a -o $@
+endif
 
 obj/blob.c.o: GNUmakefile $(VFILES)
 	mkdir -p "$$(dirname $@)"
-	$(V) $(VFLAGS) -o obj/blob.c .
+	rm -rf obj/vsrc
+	for f in $(VFILES); do mkdir -p "obj/vsrc/$$(dirname $$f)" && ln -sf "$(CURDIR)/$$f" "obj/vsrc/$$f"; done
+	$(V) $(VFLAGS) -o obj/blob.c obj/vsrc
 	sed 's/call 0(/call *(/g;/Wimplicit-function-declaration/d' < obj/blob.c > obj/blob.c.tmp
 	mv obj/blob.c.tmp obj/blob.c
 	$(CC) $(CFLAGS) $(CPPFLAGS) -w -c obj/blob.c -o $@

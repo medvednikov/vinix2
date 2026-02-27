@@ -375,13 +375,13 @@ pub fn tlbi_vaae1(addr u64) {
 
 // Interrupt state management (replaces x86 cli/sti/pushf)
 pub fn interrupt_state() bool {
-	mut daif := u64(0)
+	mut daif_val := u64(0)
 	asm volatile aarch64 {
-		mrs daif, daif
-		; =r (daif)
+		mrs daif_val, daif
+		; =r (daif_val)
 	}
 	// IRQs are enabled if DAIF.I (bit 7) is clear
-	return daif & (1 << 7) == 0
+	return daif_val & (1 << 7) == 0
 }
 
 pub fn interrupt_toggle(state bool) bool {
@@ -422,10 +422,15 @@ pub fn sev() {
 }
 
 __global (
-	fpu_storage_size u64 = 512
-	fpu_save         fn (voidptr) = dummy_fpu_save
-	fpu_restore      fn (voidptr) = dummy_fpu_restore
+	fpu_storage_size = u64(512)
+	fpu_save         fn (voidptr)
+	fpu_restore      fn (voidptr)
 )
+
+fn init_fpu_globals() {
+	fpu_save = dummy_fpu_save
+	fpu_restore = dummy_fpu_restore
+}
 
 fn dummy_fpu_save(_ voidptr) {}
 

@@ -10,4 +10,8 @@ extern char data_end[];
 
 extern char interrupt_thunks[];
 
+/* AArch64 assembly symbols */
+extern void exception_vectors(void);
+extern void sched_switch_context(void *gpr_state);
+
 #endif

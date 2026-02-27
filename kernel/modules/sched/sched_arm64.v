@@ -13,6 +13,8 @@ import elf
 import lib
 import errno
 
+fn C.sched_switch_context(gpr_state &cpulocal.GPRState)
+
 pub fn initialise() {
 	// Register the scheduler timer handler with the exception subsystem
 	exception.register_irq_dispatch(scheduler_timer_handler)
@@ -60,7 +62,8 @@ fn get_next_thread() &proc.Thread {
 	return unsafe { nil }
 }
 
-fn scheduler_timer_handler(gpr_state &cpulocal.GPRState) {
+fn scheduler_timer_handler(_gpr_state voidptr) {
+	gpr_state := unsafe { &cpulocal.GPRState(_gpr_state) }
 	timer.stop()
 
 	mut cpu_local := cpulocal.current()
@@ -110,43 +113,8 @@ fn scheduler_timer_handler(gpr_state &cpulocal.GPRState) {
 
 	timer.oneshot(current_thread.timeslice)
 
-	new_gpr_state := &current_thread.gpr_state
-
-	// Restore ARM64 GPR state and return via eret.
-	// GPRState layout: x0(0) x1(8) .. x30(240) sp(248) pc(256) pstate(264)
-	asm volatile aarch64 {
-		mov x28, new_gpr_state
-		// Restore system state
-		ldr x0, [x28, 248]
-		msr sp_el0, x0
-		ldr x0, [x28, 256]
-		msr elr_el1, x0
-		ldr x0, [x28, 264]
-		msr spsr_el1, x0
-		// Restore general purpose registers
-		ldp x2, x3, [x28, 16]
-		ldp x4, x5, [x28, 32]
-		ldp x6, x7, [x28, 48]
-		ldp x8, x9, [x28, 64]
-		ldp x10, x11, [x28, 80]
-		ldp x12, x13, [x28, 96]
-		ldp x14, x15, [x28, 112]
-		ldp x16, x17, [x28, 128]
-		ldp x18, x19, [x28, 144]
-		ldp x20, x21, [x28, 160]
-		ldp x22, x23, [x28, 176]
-		ldp x24, x25, [x28, 192]
-		ldp x26, x27, [x28, 208]
-		ldr x29, [x28, 232]
-		ldr x30, [x28, 240]
-		ldp x0, x1, [x28, 0]
-		ldr x28, [x28, 224]
-		eret
-		; ; rm (new_gpr_state)
-		; memory
-	}
-
-	for {}
+	// Restore ARM64 GPR state and return via eret (does not return).
+	C.sched_switch_context(&current_thread.gpr_state)
 }
 
 pub fn enqueue_thread(_thread &proc.Thread, by_signal bool) bool {
@@ -223,7 +191,6 @@ pub fn yield(save_ctx bool) {
 
 	timer.stop()
 
-	mut cpu_local := cpulocal.current()
 	mut current_thread := proc.current_thread()
 
 	if save_ctx == true {

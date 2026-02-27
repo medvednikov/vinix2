@@ -3,6 +3,7 @@ module main
 
 import memory
 import term
+import lib.stubs
 import aarch64.exception
 import aarch64.aic
 import aarch64.timer
@@ -13,20 +14,10 @@ import initramfs
 import fs
 import sched
 import stat
-import dev.console
-import userland
 import pipe
 import futex
 import pci
-import dev.fbdev
-import dev.fbdev.simple
-import dev.serial
-import dev.streams
-import dev.random
-import dev.nvme
-import syscall.table
 import socket
-import time
 import limine
 
 @[_linker_section: '.requests']
@@ -40,7 +31,6 @@ __global (
 fn kmain_thread() {
 	term.framebuffer_init()
 
-	table.init_syscall_table()
 	socket.initialise()
 	pipe.initialise()
 	futex.initialise()
@@ -52,25 +42,19 @@ fn kmain_thread() {
 
 	initramfs.initialise()
 
-	streams.initialise()
-	random.initialise()
-	fbdev.initialise()
-	fbdev.register_driver(simple.get_driver())
-	console.initialise()
-	serial.initialise()
-
-	$if !prod {
-		nvme.initialise()
-	}
-
-	// TODO: GPU and DCP initialisation
-	// gpu_agx.initialise()
-	// dcp.initialise()
-
-	userland.start_program(false, vfs_root, '/sbin/init', ['/sbin/init'], [], '/dev/console',
-		'/dev/console', '/dev/console') or { panic('Could not start init process') }
+	println('aarch64: Kernel initialisation complete')
+	println('aarch64: Device drivers and userland not yet ported')
 
 	sched.dequeue_and_die()
+}
+
+fn get_dt_base(compat string, default_base u64) u64 {
+	node := devicetree.find_compatible(compat) or { return default_base }
+	regs := devicetree.get_reg(node) or { return default_base }
+	if regs.len >= 2 {
+		return regs[0]
+	}
+	return default_base
 }
 
 fn kmain() {
@@ -90,39 +74,40 @@ fn kmain() {
 
 	// Init terminal
 	term.initialise()
-	serial.early_initialise()
 
-	_ := stubs.toupper(0)
+	_ = stubs.toupper(0)
 
 	memory.vmm_init()
 
 	// Parse device tree (replaces ACPI on Apple Silicon)
 	if dtb_req.response != unsafe { nil } {
-		dtb_addr := u64(dtb_req.response.dtb_addr)
-		devicetree.parse(dtb_addr) or {
+		dtb_addr := dtb_req.response.dtb_addr
+		if devicetree.parse(voidptr(dtb_addr)) {
+			println('devicetree: FDT parsed successfully')
+		} else {
 			println('devicetree: Failed to parse FDT')
 		}
-		println('devicetree: FDT parsed successfully')
 	} else {
 		println('WARNING: No device tree blob from bootloader')
 	}
 
 	// Apple Interrupt Controller
-	aic.initialise()
+	aic.initialise(get_dt_base('apple,aic2', 0x23B100000))
 
 	// ARM Generic Timer
 	timer.initialise()
 
 	// Apple Power Manager
-	pmgr.initialise()
+	pmgr_addr := get_dt_base('apple,pmgr', 0)
+	if pmgr_addr != 0 {
+		pmgr.initialise(pmgr_addr)
+	}
 
 	// PCI (Apple PCIe via ECAM)
 	pci.initialise()
 
 	// SMP (spin-table on Apple Silicon)
 	smp.initialise()
-
-	time.initialise()
 
 	sched.initialise()
 
