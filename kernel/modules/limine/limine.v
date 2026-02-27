@@ -407,3 +407,27 @@ pub mut:
 	revision u64
 	response &LimineKernelAddressResponse
 }
+
+// DTB (Device Tree Blob) - used on aarch64
+
+pub struct LimineDTBResponse {
+pub mut:
+	revision u64
+	dtb_addr voidptr
+}
+
+pub struct LimineDTBRequest {
+pub mut:
+	id       [4]u64 = [
+	u64(0xc7b1dd30df4c8b88),
+	0x0a82e883a194f07b,
+	0xb40ddb48fb54bac7,
+	0x545081493f81ffb7,
+]!
+	revision u64
+	response &LimineDTBResponse
+}
+
+// AArch64 paging mode constants
+pub const limine_paging_mode_aarch64_4lvl = 0
+pub const limine_paging_mode_aarch64_5lvl = 1
