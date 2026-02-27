@@ -1,16 +1,17 @@
 module kprint
 
 import term
+import aarch64.uart
 
 pub fn syscall_kprint(_ voidptr, message charptr) {
-	// TODO: ARM64 serial output (UART/SIO)
+	// TODO: full syscall path for ARM64
+	uart.puts(message)
 }
 
 pub fn kwrite(message charptr, msglen u64) {
 	kprint_lock.acquire()
 
-	// TODO: ARM64 serial debug output
-
+	uart.write(message, msglen)
 	term.print(message, msglen)
 
 	kprint_lock.release()

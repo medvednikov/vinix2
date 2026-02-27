@@ -22,6 +22,10 @@ __global (
 	}
 )
 
+pub fn get_hhdm_offset() u64 {
+	return higher_half
+}
+
 pub fn print_free() {
 	pmm_lock.acquire()
 	defer {

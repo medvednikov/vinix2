@@ -28,7 +28,8 @@ __global (
 
 pub fn initialise() {
 	if fb_req.response == unsafe { nil } {
-		panic('Framebuffer bootloader response missing')
+		// No framebuffer available (headless/serial-only mode)
+		return
 	}
 	framebuffer_tag = unsafe { fb_req.response.framebuffers[0] }
 	framebuffer_width = framebuffer_tag.width
@@ -46,6 +47,9 @@ pub fn initialise() {
 }
 
 pub fn framebuffer_init() {
+	if framebuffer_tag == unsafe { nil } {
+		return
+	}
 	sfb_config := simple.SimpleFBConfig{
 		physical_address: u64(framebuffer_tag.address)
 		width:            u32(framebuffer_width)
@@ -78,6 +82,9 @@ pub fn framebuffer_init() {
 }
 
 pub fn print(s voidptr, len u64) {
+	if flanterm_ctx == unsafe { nil } {
+		return
+	}
 	terminal_print_lock.acquire()
 	C.flanterm_write(flanterm_ctx, s, len)
 	terminal_print_lock.release()
