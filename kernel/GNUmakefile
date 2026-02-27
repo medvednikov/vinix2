@@ -170,6 +170,14 @@ override VFILES := $(shell find -L * -type f -name '*.v' \
     ! -path 'modules/x86/*' \
     ! -path 'modules/acpi/*' \
     ! -path 'modules/uacpi/*' \
+    ! -path 'modules/dev/*' \
+    ! -path 'modules/time/*' \
+    ! -path 'modules/syscall/*' \
+    ! -path 'modules/userland/*' \
+    ! -path 'modules/event/*' \
+    ! -name 'main.v' \
+    ! -name 'katomic.v' \
+    ! -name 'klock.v' \
     ! -name '*_amd64.v' \
     | LC_ALL=C sort)
 override ASFILES := $(shell cd asm && find -L * -type f -name '*.S' \
@@ -182,6 +190,7 @@ override VFILES := $(shell find -L * -type f -name '*.v' \
     ! -path 'modules/devicetree/*' \
     ! -path 'modules/drm/*' \
     ! -path 'modules/gpu/*' \
+    ! -name '*_aarch64.v' \
     ! -name '*_arm64.v' \
     | LC_ALL=C sort)
 override ASFILES := $(shell cd asm && find -L * -type f -name '*.S' \
