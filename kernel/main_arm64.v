@@ -160,9 +160,14 @@ fn kmain() {
 
 	uart.puts(c'init sched...\n')
 	sched.initialise()
-	uart.puts(c'sched done, spawning kmain_thread\n')
+	uart.puts(c'sched done\n')
 
-	spawn kmain_thread()
+	// TODO: On QEMU virt, timer interrupts require GIC init.
+	// For now, call kmain_thread directly instead of via scheduler.
+	uart.puts(c'calling kmain_thread directly (no scheduler yet)\n')
+	kmain_thread()
 
-	sched.await()
+	// Once GIC is set up, use:
+	// spawn kmain_thread()
+	// sched.await()
 }
