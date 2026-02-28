@@ -106,14 +106,37 @@ fn kmain() {
 	exception.initialise()
 	uart.puts(c'exceptions done\n')
 
-	// Init terminal
-	term.initialise()
-	uart.puts(c'term done\n')
-
 	_ = stubs.toupper(0)
 
 	memory.vmm_init()
 	uart.puts(c'vmm done\n')
+
+	// Init terminal (after vmm_init so page tables are active and framebuffer is mapped)
+	uart.puts(c'fb_req.response = ')
+	uart.put_hex(u64(fb_req.response))
+	uart.puts(c'\n')
+	if fb_req.response != unsafe { nil } {
+		fb := unsafe { fb_req.response.framebuffers[0] }
+		uart.puts(c'  framebuffer address = ')
+		uart.put_hex(u64(fb.address))
+		uart.puts(c'\n')
+		uart.puts(c'  width = ')
+		uart.put_dec(fb.width)
+		uart.puts(c', height = ')
+		uart.put_dec(fb.height)
+		uart.puts(c', pitch = ')
+		uart.put_dec(fb.pitch)
+		uart.puts(c', bpp = ')
+		uart.put_dec(u64(fb.bpp))
+		uart.puts(c'\n')
+	} else {
+		uart.puts(c'  WARNING: no framebuffer from Limine (headless mode)\n')
+	}
+	term.initialise()
+	uart.puts(c'flanterm_ctx = ')
+	uart.put_hex(u64(flanterm_ctx))
+	uart.puts(c'\n')
+	uart.puts(c'term done\n')
 
 	// Parse device tree (replaces ACPI on Apple Silicon)
 	uart.puts(c'parsing device tree...\n')

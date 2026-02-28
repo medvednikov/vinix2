@@ -3,6 +3,7 @@ module limine
 
 @[_linker_section: '.requests_start_marker']
 @[cinit]
+@[export: 'limine_requests_start_marker']
 __global (
 	volatile limine_requests_start_marker = [
 		u64(0xf6b8f4b39de7d1ae),
@@ -14,6 +15,7 @@ __global (
 
 @[_linker_section: '.requests_end_marker']
 @[cinit]
+@[export: 'limine_requests_end_marker']
 __global (
 	volatile limine_requests_end_marker = [
 		u64(0xadc0e0531bb10d03),

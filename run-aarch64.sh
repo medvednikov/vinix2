@@ -1,20 +1,22 @@
 #!/bin/bash
 # Fast build + run cycle for Vinix aarch64 in QEMU
-# Usage: ./run-aarch64.sh [--no-build] [--serial]
+# Usage: ./run-aarch64.sh [--no-build] [--serial] [--virtio-gpu]
 set -e
 
 SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
 KERNEL_DIR="$SCRIPT_DIR/kernel"
 BOOT_DIR="$SCRIPT_DIR/boot-image"
 BOOT_DISK="$BOOT_DIR/boot.img"
-OVMF_VARS="$BOOT_DIR/efivars.fd"
+OVMF_VARS="/tmp/vinix-efivars.fd"
 
 NO_BUILD=0
 SERIAL_ONLY=0
+VIRTIO_GPU=0
 for arg in "$@"; do
     case "$arg" in
-        --no-build) NO_BUILD=1 ;;
-        --serial)   SERIAL_ONLY=1 ;;
+        --no-build)   NO_BUILD=1 ;;
+        --serial)     SERIAL_ONLY=1 ;;
+        --virtio-gpu) VIRTIO_GPU=1 ;;
     esac
 done
 
@@ -39,9 +41,15 @@ if [ -z "$OVMF" ]; then
     exit 1
 fi
 
-# ── Create EFI vars file (once) ──
-if [ ! -f "$OVMF_VARS" ]; then
-    # Must match firmware size expectations (64MB)
+# ── Create fresh EFI vars for each run ──
+# QEMU modifies efivars during boot, so we always start from a clean template.
+# Using the proper NVRAM template is critical: a zeroed-out file breaks GOP
+# initialization (no framebuffer).
+OVMF_VARS_TEMPLATE=$(find /opt/homebrew -name "edk2-arm-vars.fd" 2>/dev/null | head -1)
+if [ -n "$OVMF_VARS_TEMPLATE" ]; then
+    cp "$OVMF_VARS_TEMPLATE" "$OVMF_VARS"
+else
+    echo "WARNING: edk2-arm-vars.fd template not found, GOP/framebuffer may not work"
     dd if=/dev/zero of="$OVMF_VARS" bs=1m count=64 2>/dev/null
 fi
 
@@ -74,9 +82,14 @@ mcopy -o -i "$BOOT_DISK" "$KERNEL_DIR/bin/vinix" ::/boot/vinix
 # ── Launch QEMU ──
 echo "==> Starting QEMU (Ctrl-A X to quit)..."
 
-DISPLAY_FLAGS="-device ramfb -serial stdio"
 if [ "$SERIAL_ONLY" -eq 1 ]; then
-    DISPLAY_FLAGS="-nographic"
+    # Use -display none (not -nographic) to keep ramfb for framebuffer/GOP
+    # while hiding the QEMU window. -nographic removes display devices entirely.
+    DISPLAY_FLAGS="-device ramfb -display none -serial stdio -monitor none"
+elif [ "$VIRTIO_GPU" -eq 1 ]; then
+    DISPLAY_FLAGS="-device virtio-gpu-pci -serial stdio"
+else
+    DISPLAY_FLAGS="-device ramfb -serial stdio"
 fi
 
 ACCEL_FLAGS="-accel hvf -cpu host"

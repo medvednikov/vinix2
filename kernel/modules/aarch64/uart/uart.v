@@ -46,6 +46,41 @@ pub fn puts(s charptr) {
 	}
 }
 
+pub fn put_hex(val u64) {
+	puts(c'0x')
+	if val == 0 {
+		putc(u8(`0`))
+		return
+	}
+	hex_chars := c'0123456789abcdef'
+	mut started := false
+	for i := 60; i >= 0; i -= 4 {
+		nibble := u8((val >> u64(i)) & 0xf)
+		if nibble != 0 || started {
+			started = true
+			putc(u8(unsafe { *(charptr(u64(hex_chars) + u64(nibble))) }))
+		}
+	}
+}
+
+pub fn put_dec(val u64) {
+	if val == 0 {
+		putc(u8(`0`))
+		return
+	}
+	mut buf := [20]u8{}
+	mut pos := 19
+	mut v := val
+	for v > 0 {
+		buf[pos] = u8(v % 10) + u8(`0`)
+		v /= 10
+		pos--
+	}
+	for i := pos + 1; i <= 19; i++ {
+		putc(buf[i])
+	}
+}
+
 pub fn write(s charptr, len u64) {
 	if uart_base == 0 {
 		return
