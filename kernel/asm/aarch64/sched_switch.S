@@ -31,9 +31,14 @@ sched_switch_context:
     b .restore_gprs
 
 .set_kernel_sp:
-    // Kernel thread (EL1h): set SP_EL1 directly
+    // Kernel thread (EL1h): set SP_EL1 directly.
+    // HVF workaround: eret may restore SP_EL0 instead of SP_EL1,
+    // so set BOTH to the same value via SPSel trick.
     ldr x2, [x0, #248]
-    mov sp, x2
+    msr SPSel, #0               // now SP refers to SP_EL0
+    mov sp, x2                  // SP_EL0 = thread's SP
+    msr SPSel, #1               // back to SP_EL1
+    mov sp, x2                  // SP_EL1 = thread's SP
 
 .restore_gprs:
     // Restore general purpose registers (from GPRState, not stack)

@@ -563,9 +563,7 @@ pub fn syscall_fork(gpr_state &cpulocal.GPRState) (u64, u64) {
 }
 
 pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, envp []string, stdin string, stdout string, stderr string) ?&proc.Process {
-	print('start_program: getting node\n')
 	prog_node := fs.get_node(dir, path, true)?
-	print('start_program: got node\n')
 	mut prog := prog_node.resource
 
 	mut new_pagemap := memory.new_pagemap()
@@ -573,7 +571,6 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 	// Check for shebang before proceeding as if it was an ELF.
 	mut shebang := [2]char{}
 	prog.read(0, &shebang[0], 0, 2)?
-	print('start_program: shebang checked\n')
 	if shebang[0] == char(`#`) && shebang[1] == char(`!`) {
 		real_path, arg := parse_shebang(mut prog)?
 		mut final_argv := [real_path]
@@ -587,9 +584,7 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 			stderr)
 	}
 
-	print('start_program: loading ELF\n')
 	auxval, ld_path := elf.load(new_pagemap, prog, 0) or { return none }
-	print('start_program: ELF loaded\n')
 
 	mut entry_point := unsafe { nil }
 
@@ -611,13 +606,10 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 	}
 
 	if execve == false {
-		uart.puts(c'start_program: about to call new_process\n')
 		mut new_process := sched.new_process(unsafe { nil }, new_pagemap)?
-		uart.puts(c'start_program: new_process returned\n')
 
 		new_process.name = '${path}[${new_process.pid}]'
 
-		print('start_program: getting stdin node\n')
 		stdin_node := fs.get_node(vfs_root, stdin, true)?
 		stdin_handle := &file.Handle{
 			resource: stdin_node.resource
@@ -629,9 +621,7 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 		}
 		new_process.fds[0] = voidptr(stdin_fd)
 
-		print('start_program: got stdin node\n')
 		stdout_node := fs.get_node(vfs_root, stdout, true)?
-		print('start_program: got stdout node\n')
 		stdout_handle := &file.Handle{
 			resource: stdout_node.resource
 			node:     stdout_node
@@ -643,7 +633,6 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 		new_process.fds[1] = voidptr(stdout_fd)
 
 		stderr_node := fs.get_node(vfs_root, stderr, true)?
-		print('start_program: got stderr node\n')
 		stderr_handle := &file.Handle{
 			resource: stderr_node.resource
 			node:     stderr_node
@@ -654,10 +643,8 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 		}
 		new_process.fds[2] = voidptr(stderr_fd)
 
-		print('start_program: creating user thread\n')
 		sched.new_user_thread(new_process, true, entry_point, unsafe { nil }, 0, argv,
 			envp, auxval, true)?
-		print('start_program: user thread created\n')
 
 		return new_process
 	} else {

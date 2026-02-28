@@ -166,25 +166,11 @@ handle_spx_serror:
 
 handle_lower64_sync:
     SAVE_REGS
-    // Debug: output 'S' on UART to confirm we reached lower EL sync
-    ldr x11, uart_base_addr
-    ldr x11, [x11]
-    cbz x11, 1f
-    mov w12, #0x53             // 'S'
-    strb w12, [x11]
-1:
     mrs x9, esr_el1
     lsr x10, x9, #26          // EC field (bits [31:26])
     cmp x10, #0x15             // SVC from AArch64?
     b.eq handle_svc
     // Not SVC: generic sync handler (page faults, etc.)
-    // Debug: output 'F' on UART (fault, not SVC)
-    ldr x11, uart_base_addr
-    ldr x11, [x11]
-    cbz x11, 2f
-    mov w12, #0x46             // 'F'
-    strb w12, [x11]
-2:
     mov x0, x9                 // arg0: ESR
     mrs x1, far_el1            // arg1: FAR
     mov x2, sp                 // arg2: GPRState pointer
@@ -240,10 +226,5 @@ handle_lower64_serror:
     mov x2, sp
     bl exception__sync_handler
     RESTORE_REGS
-
-// UART base address pointer (points to the global uart_base variable)
-.balign 8
-uart_base_addr:
-    .quad uart_base
 
 .section .note.GNU-stack,"",%progbits

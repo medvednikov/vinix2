@@ -21,3 +21,4 @@ vinix-aarch64.iso
 .DS_Store
 kernel/linker-aarch64.ld
 boot-image/
+build-support/init-aarch64/init

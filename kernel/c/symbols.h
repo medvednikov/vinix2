@@ -19,4 +19,11 @@ static inline void vinix_call_void_fn(void *fn) {
     ((void (*)(void))fn)();
 }
 
+/* Read current SP (V's inline asm can't handle sp register) */
+static inline unsigned long read_current_sp(void) {
+    unsigned long sp;
+    __asm__ volatile("mov %0, sp" : "=r"(sp));
+    return sp;
+}
+
 #endif

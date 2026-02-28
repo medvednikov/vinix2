@@ -5,7 +5,6 @@ import aarch64.cpu
 import aarch64.cpu.local as cpulocal
 import aarch64.gic
 import aarch64.timer
-import aarch64.uart
 import katomic
 import proc
 import memory
@@ -86,10 +85,6 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 
 	mut current_thread := proc.current_thread()
 	mut next_thread := get_next_thread()
-	uart.putc(u8(`T`))
-	if unsafe { next_thread != nil } {
-		uart.putc(u8(`N`))
-	}
 
 	if unsafe { current_thread != 0 } {
 		current_thread.yield_await.release()
@@ -98,8 +93,10 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 			timer.oneshot(current_thread.timeslice)
 			return
 		}
-		unsafe {
-			current_thread.gpr_state = *gpr_state
+		if unsafe { _gpr_state != nil } {
+			unsafe {
+				current_thread.gpr_state = *gpr_state
+			}
 		}
 		current_thread.tpidr_el0 = cpu.read_tpidr_el0()
 		current_thread.ttbr0 = cpu.read_ttbr0_el1()
@@ -113,7 +110,9 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 		proc.set_current_thread(cpu_local.cpu_number, unsafe { nil })
 		katomic.store(mut &cpu_local.is_idle, true)
 		kernel_pagemap.switch_to()
-		await()
+		// Return to the caller's await() loop instead of recursing.
+		// The outer await() will re-arm the timer and call us again.
+		return
 	}
 
 	current_thread = next_thread
@@ -131,16 +130,6 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 	katomic.store(mut &current_thread.running_on, cpu_local.cpu_number)
 
 	timer.oneshot(current_thread.timeslice)
-
-	uart.puts(c'sched: switch to pc=0x')
-	uart.put_hex(current_thread.gpr_state.pc)
-	uart.puts(c' sp=0x')
-	uart.put_hex(current_thread.gpr_state.sp)
-	uart.puts(c' pstate=0x')
-	uart.put_hex(current_thread.gpr_state.pstate)
-	uart.puts(c' ttbr0=0x')
-	uart.put_hex(current_thread.ttbr0)
-	uart.putc(u8(`\n`))
 
 	// Restore ARM64 GPR state and return via eret (does not return).
 	C.sched_switch_context(&current_thread.gpr_state, current_thread.kernel_stack)
@@ -452,14 +441,11 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 }
 
 pub fn new_process(old_process &proc.Process, pagemap &memory.Pagemap) ?&proc.Process {
-	uart.puts(c'new_process: enter\n')
 	mut new_proc := &proc.Process{
 		pagemap: unsafe { nil }
 	}
 
-	uart.puts(c'new_process: allocate_pid\n')
 	new_proc.pid = proc.allocate_pid(new_proc) or { return none }
-	uart.puts(c'new_process: pid ok\n')
 
 	if unsafe { old_process != 0 } {
 		new_proc.ppid = old_process.pid

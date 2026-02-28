@@ -1,6 +1,8 @@
 @[has_globals]
 module cpu
 
+fn C.read_current_sp() u64
+
 // Read system registers via MRS
 pub fn read_sctlr_el1() u64 {
 	mut ret := u64(0)
@@ -147,6 +149,10 @@ pub fn write_spsr_el1(value u64) {
 		; ; r (value)
 		; memory
 	}
+}
+
+pub fn read_sp() u64 {
+	return C.read_current_sp()
 }
 
 pub fn read_sp_el0() u64 {
