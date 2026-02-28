@@ -32,11 +32,18 @@ pub fn putc(c u8) {
 	if uart_base == 0 {
 		return
 	}
-	// Wait until TX FIFO is not full
+	// Wait until TX FIFO is not full.
+	// The compiler barrier (asm volatile with memory clobber) is essential:
+	// without it, -O2 optimizes the MMIO re-read into a dead spin because
+	// V's unsafe pointer dereference generates a non-volatile C load.
 	for {
 		fr := unsafe { *&u8(uart_base + uartfr) }
 		if fr & uartfr_txff == 0 {
 			break
+		}
+		asm volatile aarch64 {
+			yield
+			; ; ; memory
 		}
 	}
 	unsafe {

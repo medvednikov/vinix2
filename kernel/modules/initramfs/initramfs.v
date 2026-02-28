@@ -40,6 +40,9 @@ enum USTARFileType {
 fn octal_to_int(s string) u64 {
 	mut ret := u64(0)
 	for c in s {
+		if c < `0` || c > `7` {
+			break
+		}
 		ret *= 8
 		ret += u64(c) - 0x30
 	}

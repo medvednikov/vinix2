@@ -11,4 +11,5 @@ __global (
 	scheduler_vector        u8
 	scheduler_running_queue [512]&proc.Thread
 	kernel_process          &proc.Process
+	uart_poll_callback      voidptr // Set by console module for HVF UART polling
 )

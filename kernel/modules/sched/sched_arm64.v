@@ -15,7 +15,8 @@ import lib
 import errno
 import time
 
-fn C.sched_switch_context(gpr_state &cpulocal.GPRState)
+fn C.sched_switch_context(gpr_state &cpulocal.GPRState, kernel_stack u64)
+fn C.vinix_call_void_fn(f voidptr)
 
 pub fn initialise() {
 	kernel_process = &proc.Process{
@@ -23,6 +24,12 @@ pub fn initialise() {
 	}
 
 	println('sched: ARM64 scheduler initialised')
+}
+
+// Register a callback called from the scheduler's await() loop.
+// Used by the console module to poll UART without a separate thread.
+pub fn set_uart_poll_callback(cb voidptr) {
+	uart_poll_callback = cb
 }
 
 // Returns the scheduler's timer interrupt handler for use by the
@@ -79,6 +86,10 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 
 	mut current_thread := proc.current_thread()
 	mut next_thread := get_next_thread()
+	uart.putc(u8(`T`))
+	if unsafe { next_thread != nil } {
+		uart.putc(u8(`N`))
+	}
 
 	if unsafe { current_thread != 0 } {
 		current_thread.yield_await.release()
@@ -121,8 +132,18 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 
 	timer.oneshot(current_thread.timeslice)
 
+	uart.puts(c'sched: switch to pc=0x')
+	uart.put_hex(current_thread.gpr_state.pc)
+	uart.puts(c' sp=0x')
+	uart.put_hex(current_thread.gpr_state.sp)
+	uart.puts(c' pstate=0x')
+	uart.put_hex(current_thread.gpr_state.pstate)
+	uart.puts(c' ttbr0=0x')
+	uart.put_hex(current_thread.ttbr0)
+	uart.putc(u8(`\n`))
+
 	// Restore ARM64 GPR state and return via eret (does not return).
-	C.sched_switch_context(&current_thread.gpr_state)
+	C.sched_switch_context(&current_thread.gpr_state, current_thread.kernel_stack)
 }
 
 pub fn enqueue_thread(_thread &proc.Thread, by_signal bool) bool {
@@ -214,9 +235,10 @@ pub fn yield(save_ctx bool) {
 		current_thread.yield_await.acquire()
 		current_thread.yield_await.release()
 	} else {
-		for {
-			cpu.wfi()
-		}
+		// HVF workaround: IRQ delivery to guest is broken, so we can't
+		// rely on wfi + IRQ. Fall back to the polling scheduler loop
+		// which directly polls the timer and dispatches threads.
+		await()
 	}
 }
 
@@ -231,8 +253,10 @@ pub fn dequeue_and_die() {
 	cpu.interrupt_toggle(false)
 	mut t := proc.current_thread()
 	dequeue_thread(t)
-	unsafe {
-	}
+	// Clear current thread so the scheduler timer handler knows
+	// there is no running thread to save state from.
+	mut cpu_local := cpulocal.current()
+	proc.set_current_thread(cpu_local.cpu_number, unsafe { nil })
 	yield(false)
 	for {}
 }
@@ -428,11 +452,14 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 }
 
 pub fn new_process(old_process &proc.Process, pagemap &memory.Pagemap) ?&proc.Process {
+	uart.puts(c'new_process: enter\n')
 	mut new_proc := &proc.Process{
 		pagemap: unsafe { nil }
 	}
 
+	uart.puts(c'new_process: allocate_pid\n')
 	new_proc.pid = proc.allocate_pid(new_proc) or { return none }
+	uart.puts(c'new_process: pid ok\n')
 
 	if unsafe { old_process != 0 } {
 		new_proc.ppid = old_process.pid
@@ -475,6 +502,12 @@ pub fn await() {
 			// Re-arm timer for next tick
 			cpu.write_cntv_tval_el0(ticks)
 			cpu.write_cntv_ctl_el0(1)
+		}
+
+		// Poll UART input while idle (no separate thread — HVF workaround).
+		// Uses a callback set by the console module to avoid circular imports.
+		if uart_poll_callback != voidptr(0) {
+			C.vinix_call_void_fn(uart_poll_callback)
 		}
 
 		asm volatile aarch64 {

@@ -94,8 +94,8 @@ if [ -f "$INIT_DIR/init" ]; then
     mkdir -p "$INITRAMFS_STAGING/sbin"
     cp "$INIT_DIR/init" "$INITRAMFS_STAGING/sbin/init"
     chmod +x "$INITRAMFS_STAGING/sbin/init"
-    # Create a POSIX tar (no extended attributes or macOS metadata)
-    COPYFILE_DISABLE=1 tar cf /tmp/vinix-initramfs.tar -C "$INITRAMFS_STAGING" .
+    # Create a POSIX ustar tar (no pax headers, no extended attributes)
+    COPYFILE_DISABLE=1 tar --format=ustar -cf /tmp/vinix-initramfs.tar -C "$INITRAMFS_STAGING" .
     mcopy -o -i "$BOOT_DISK" /tmp/vinix-initramfs.tar ::/boot/initramfs.tar
     rm -rf "$INITRAMFS_STAGING"
 fi

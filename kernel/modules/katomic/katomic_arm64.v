@@ -46,7 +46,10 @@ pub fn cas[T](mut here T, _ifthis T, writethis T) bool {
 			; memory
 		}
 	}
-	return ifthis == _ifthis
+	// Compare raw bytes, NOT V's == operator. V's == on pointer types
+	// (e.g. &Process) dereferences and compares struct contents, which
+	// crashes when the pointers are nil.
+	return unsafe { C.memcmp(voidptr(&ifthis), voidptr(&_ifthis), sizeof(T)) == 0 }
 }
 
 pub fn inc[T](mut var T) T {

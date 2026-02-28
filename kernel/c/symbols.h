@@ -12,6 +12,11 @@ extern char interrupt_thunks[];
 
 /* AArch64 assembly symbols */
 extern void exception_vectors(void);
-extern void sched_switch_context(void *gpr_state);
+extern void sched_switch_context(void *gpr_state, unsigned long kernel_stack);
+
+/* Helper to call a void function pointer (breaks circular import deps) */
+static inline void vinix_call_void_fn(void *fn) {
+    ((void (*)(void))fn)();
+}
 
 #endif

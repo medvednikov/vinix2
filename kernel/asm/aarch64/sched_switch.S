@@ -1,26 +1,42 @@
-// sched_switch_context(gpr_state *GPRState)
+// sched_switch_context(gpr_state *GPRState, kernel_stack u64)
 // Restores ARM64 GPR state from the GPRState struct and returns via eret.
 // GPRState layout: x0(0) x1(8) .. x28(224) x29(232) x30(240) sp(248) pc(256) pstate(264)
-// Called with x0 = pointer to GPRState. Does NOT return.
+// Called with x0 = pointer to GPRState, x1 = kernel stack top. Does NOT return.
 
 .global sched_switch_context
 sched_switch_context:
-    // x0 holds the GPRState pointer
+    // x0 = GPRState pointer, x1 = kernel_stack
 
-    // Restore ELR_EL1 (return PC) and SPSR_EL1 first, before touching SP
-    ldr x1, [x0, #256]
-    msr elr_el1, x1
-    ldr x1, [x0, #264]
-    msr spsr_el1, x1
+    // Restore ELR_EL1 (return PC) and SPSR_EL1 first
+    ldr x2, [x0, #256]
+    msr elr_el1, x2
+    ldr x2, [x0, #264]
+    msr spsr_el1, x2
 
-    // Restore stack pointer.
-    // NOTE: We write SP_EL0 only for user threads (SPSR.M == EL0t).
-    // Under HVF, `msr SP_EL0` hangs, so for now we only set SP_EL1
-    // (kernel threads use EL1h mode).
-    ldr x1, [x0, #248]
-    mov sp, x1
+    // Set the appropriate stack pointer based on target EL.
+    // Check SPSR.M[3:0]: 0 = EL0t (user), 5 = EL1h (kernel)
+    ldr x3, [x0, #264]         // pstate
+    ands xzr, x3, #0xF
+    b.ne .set_kernel_sp
 
-    // Restore general purpose registers
+    // User thread (EL0t):
+    // 1. Set SP_EL1 to the kernel stack for exception handling.
+    // 2. Set SP_EL0 to the user stack via SPSel trick.
+    //    (`msr SP_EL0, xN` hangs under HVF, but SPSel works.)
+    mov sp, x1                  // SP_EL1 = kernel stack
+    ldr x2, [x0, #248]         // x2 = user SP
+    msr SPSel, #0               // now SP refers to SP_EL0
+    mov sp, x2                  // SP_EL0 = user stack
+    msr SPSel, #1               // back to SP_EL1 (= kernel stack)
+    b .restore_gprs
+
+.set_kernel_sp:
+    // Kernel thread (EL1h): set SP_EL1 directly
+    ldr x2, [x0, #248]
+    mov sp, x2
+
+.restore_gprs:
+    // Restore general purpose registers (from GPRState, not stack)
     ldp x2, x3, [x0, #16]
     ldp x4, x5, [x0, #32]
     ldp x6, x7, [x0, #48]
