@@ -17,6 +17,7 @@ import proc
 import katomic
 import sched
 import aarch64.uart
+import aarch64.virtio_input
 import flanterm as _
 
 const console_buffer_size = 1024
@@ -160,6 +161,12 @@ pub fn poll_uart_input() {
 			byte_val = `\b`
 		}
 		add_to_buf(&byte_val, 1, true)
+	}
+	// Poll virtio keyboard
+	virtio_input.poll()
+	if vi_outlen > 0 {
+		add_to_buf(&vi_outbuf[0], vi_outlen, true)
+		vi_outlen = 0
 	}
 }
 
@@ -315,6 +322,7 @@ fn (mut this Console) write(handle voidptr, buf voidptr, loc u64, count u64) ?i6
 		unsafe { free(copy) }
 	}
 	unsafe { C.memcpy(copy, buf, count) }
+	uart.write(charptr(copy), count)
 	term.print(copy, count)
 	return i64(count)
 }

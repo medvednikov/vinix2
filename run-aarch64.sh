@@ -25,8 +25,8 @@ done
 if [ "$NO_BUILD" -eq 0 ]; then
     echo "==> Building init program..."
     mkdir -p "$INIT_DIR"
-    clang -target aarch64-linux-none -nostdlib -c \
-        -o /tmp/vinix-init.o "$INIT_DIR/init.S"
+    clang -target aarch64-linux-none -nostdlib -ffreestanding -O2 -c \
+        -o /tmp/vinix-init.o "$INIT_DIR/init.c"
     ld.lld -m aarch64elf --nostdlib -static \
         -o "$INIT_DIR/init" /tmp/vinix-init.o
 fi
@@ -130,5 +130,6 @@ exec qemu-system-aarch64 \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive if=pflash,format=raw,file="$OVMF_VARS" \
     -drive format=raw,file="$BOOT_DISK" \
+    -device virtio-keyboard-device \
     $DISPLAY_FLAGS \
     -no-reboot

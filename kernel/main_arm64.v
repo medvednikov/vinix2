@@ -13,6 +13,7 @@ import aarch64.timer
 import aarch64.smp
 import aarch64.pmgr
 import aarch64.uart
+import aarch64.virtio_input
 import devicetree
 import initramfs
 import fs
@@ -172,6 +173,11 @@ fn kmain() {
 	} else {
 		print('skipping Apple-specific HW init (no device tree)\n')
 	}
+
+	// Virtio-input keyboard (QEMU virt with -device virtio-keyboard-device)
+	print('init virtio-input...\n')
+	virtio_input.initialise(memory.get_hhdm_offset())
+	print('virtio-input done\n')
 
 	// ARM Generic Timer (works on both QEMU virt and Apple Silicon)
 	print('init timer...\n')

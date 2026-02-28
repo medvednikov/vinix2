@@ -205,30 +205,58 @@ pub fn intercept_thread(_thread &proc.Thread) ? {
 }
 
 pub fn yield(save_ctx bool) {
-	cpu.interrupt_toggle(false) // disable interrupts
-
+	cpu.interrupt_toggle(false)
 	timer.stop()
-
 	mut current_thread := proc.current_thread()
 
-	if save_ctx == true {
-		current_thread.yield_await.acquire()
-	}
-
-	// Trigger scheduler via timer
-	timer.oneshot(1)
-
-	cpu.interrupt_toggle(true) // enable interrupts
-
-	if save_ctx == true {
-		current_thread.yield_await.acquire()
-		current_thread.yield_await.release()
-	} else {
-		// HVF workaround: IRQ delivery to guest is broken, so we can't
-		// rely on wfi + IRQ. Fall back to the polling scheduler loop
-		// which directly polls the timer and dispatches threads.
+	if save_ctx == false {
+		// Dying thread path (dequeue_and_die). Enter idle scheduler loop.
+		timer.oneshot(1)
+		cpu.interrupt_toggle(true)
 		await()
+		return
 	}
+
+	// Blocking yield: cooperatively poll I/O and wait for re-enqueue.
+	// HVF workaround: IRQ delivery to guest is broken, can't use
+	// IRQ-triggered context switch. Instead, poll timer and UART
+	// directly. When an event fires (e.g. UART input triggers
+	// console_event), event.trigger() calls enqueue_thread() which
+	// sets is_in_queue=true. We check that flag to break out.
+	freq := cpu.read_cntfrq_el0()
+	ticks := freq / 20 // 50ms ticks
+	cpu.write_cntv_tval_el0(ticks)
+	cpu.write_cntv_ctl_el0(1)
+
+	for {
+		// Process timer ticks for time bookkeeping
+		vctl := cpu.read_cntv_ctl_el0()
+		if vctl & 0x4 != 0 {
+			cpu.write_cntv_ctl_el0(0x2) // Mask timer
+			time.timer_handler() // Tick clocks
+			cpu.write_cntv_tval_el0(ticks)
+			cpu.write_cntv_ctl_el0(1) // Re-arm
+		}
+
+		// Poll UART for console input
+		if uart_poll_callback != voidptr(0) {
+			C.vinix_call_void_fn(uart_poll_callback)
+		}
+
+		// Check if we've been re-enqueued by an event trigger
+		if current_thread.is_in_queue {
+			break
+		}
+
+		asm volatile aarch64 {
+			yield
+			; ; ; memory
+		}
+	}
+
+	// Thread re-enqueued. Re-arm timer for normal scheduling.
+	timer.oneshot(current_thread.timeslice)
+	cpu.interrupt_toggle(true)
 }
 
 pub fn dequeue_and_yield() {
