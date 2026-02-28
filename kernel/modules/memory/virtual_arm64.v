@@ -16,8 +16,9 @@ const arm64_pte_ap_ro = u64(1) << 7 // AP[2]=1 -> read-only
 const arm64_pte_ap_user = u64(1) << 6 // AP[1]=1 -> EL0 access
 const arm64_pte_pxn = u64(1) << 53
 const arm64_pte_uxn = u64(1) << 54
-const arm64_pte_attr_normal = u64(0) << 2 // MAIR index 0
+const arm64_pte_attr_normal = u64(0) << 2 // MAIR index 0 (Normal Write-Back Cacheable)
 const arm64_pte_attr_device = u64(1) << 2 // MAIR index 1 (Device-nGnRnE)
+const arm64_pte_attr_uncached = u64(2) << 2 // MAIR index 2 (Normal Non-Cacheable)
 const arm64_pte_table = u64(0b11)
 
 // Translate portable flags into an ARM64 L3 page descriptor.
@@ -27,6 +28,10 @@ fn portable_to_arm64_pte(phys u64, flags u64) u64 {
 	if flags & pte_device != 0 {
 		attr = arm64_pte_attr_device
 		sh = u64(0) // Device memory must not be shareable
+	} else if flags & pte_uncached != 0 {
+		attr = arm64_pte_attr_uncached
+		// Non-cacheable memory uses outer shareable for framebuffers
+		sh = u64(2) << 8 // Outer Shareable
 	}
 	mut pte := (phys & pte_flags_mask) | arm64_pte_valid | arm64_pte_af | sh | attr
 
@@ -277,6 +282,22 @@ pub fn vmm_init() {
 			}
 			kernel_pagemap.map_page(j + higher_half, j, pte_present | pte_noexec | pte_writable) or {
 				panic('vmm init failure')
+			}
+		}
+	}
+
+	// Remap framebuffer regions as Non-Cacheable.
+	// Normal Write-Back Cacheable (the default) causes writes to stay in CPU cache,
+	// never reaching the actual display device.
+	for k := u64(0); k < memmap.entry_count; k++ {
+		entry := unsafe { entries[k] }
+		if entry.@type == limine.limine_memmap_framebuffer {
+			fb_base := lib.align_down(entry.base, page_size)
+			fb_top := lib.align_up(entry.base + entry.length, page_size)
+			for pg := fb_base; pg < fb_top; pg += page_size {
+				kernel_pagemap.map_page(pg + higher_half, pg, pte_present | pte_noexec | pte_writable | pte_uncached) or {
+					panic('vmm init failure: framebuffer remap')
+				}
 			}
 		}
 	}

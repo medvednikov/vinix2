@@ -166,6 +166,11 @@ else
     override CPPFLAGS += -DPROD
 endif
 
+# V's -os vinix sets __vinix__ in the V layer but does NOT emit #define __vinix__
+# in the generated C. The C runtime (builtin__print, write_buf_to_fd) needs it to
+# route output through write() -> kwrite() instead of being a no-op.
+override CPPFLAGS += -D__vinix__
+
 # Use "find" to glob all *.v, *.c, and *.S files in the tree and obtain the
 # object and header dependency file names.
 # Exclude arch-specific modules not matching the target architecture.

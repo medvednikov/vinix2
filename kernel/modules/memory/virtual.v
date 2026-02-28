@@ -18,6 +18,7 @@ pub const pte_present = u64(1) << 0
 pub const pte_writable = u64(1) << 1
 pub const pte_user = u64(1) << 2
 pub const pte_device = u64(1) << 3 // ARM64: use Device-nGnRnE memory type for MMIO
+pub const pte_uncached = u64(1) << 4 // ARM64: use Normal Non-Cacheable for framebuffers
 pub const pte_noexec = u64(1) << 63
 
 __global (

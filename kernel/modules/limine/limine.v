@@ -189,6 +189,7 @@ pub mut:
 pub const limine_memmap_usable = 0
 pub const limine_memmap_bootloader_reclaimable = 5
 pub const limine_memmap_kernel_and_modules = 6
+pub const limine_memmap_framebuffer = 7
 
 pub struct LimineMemmapEntry {
 pub mut:
