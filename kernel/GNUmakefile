@@ -181,16 +181,16 @@ override VFILES := $(shell find -L * -type f -name '*.v' \
     ! -path 'modules/acpi/*' \
     ! -path 'modules/uacpi/*' \
     ! -path 'modules/dev/ata/*' \
-    ! -path 'modules/dev/console/*' \
+    ! -path 'modules/dev/console/console.v' \
     ! -path 'modules/dev/hda/*' \
     ! -path 'modules/dev/mouse/*' \
     ! -path 'modules/dev/nvme/*' \
     ! -path 'modules/dev/random/*' \
     ! -path 'modules/dev/serial/*' \
     ! -path 'modules/time/pit.v' \
-    ! -path 'modules/time/sys/*' \
-    ! -path 'modules/syscall/*' \
-    ! -path 'modules/userland/*' \
+    ! -path 'modules/syscall/syscall.v' \
+    ! -path 'modules/syscall/table/syscall_table.v' \
+    ! -path 'modules/userland/userland.v' \
     ! -path 'modules/event/event.v' \
     ! -name 'katomic.v' \
     ! -name 'klock.v' \
@@ -207,6 +207,7 @@ override VFILES := $(shell find -L * -type f -name '*.v' \
     ! -path 'modules/devicetree/*' \
     ! -path 'modules/drm/*' \
     ! -path 'modules/gpu/*' \
+    ! -path 'modules/syscall/common.v' \
     ! -name '*_aarch64.v' \
     ! -name '*_arm64.v' \
     | LC_ALL=C sort)

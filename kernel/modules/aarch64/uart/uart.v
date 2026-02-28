@@ -5,6 +5,7 @@ module uart
 const uartdr = u64(0x00) // Data register
 const uartfr = u64(0x18) // Flag register
 const uartfr_txff = u8(0x20) // TX FIFO full (bit 5)
+const uartfr_rxfe = u8(0x10) // RX FIFO empty (bit 4)
 
 __global (
 	uart_base = u64(0) // HHDM-mapped UART base address
@@ -13,6 +14,18 @@ __global (
 // Initialise the PL011 UART with a virtual (HHDM-mapped) base address.
 pub fn initialise(virt_base u64) {
 	uart_base = virt_base
+}
+
+// Try to read a character from the UART. Returns -1 if no data available.
+pub fn getc() int {
+	if uart_base == 0 {
+		return -1
+	}
+	fr := unsafe { *&u8(uart_base + uartfr) }
+	if fr & uartfr_rxfe != 0 {
+		return -1 // RX FIFO empty
+	}
+	return int(unsafe { *&u8(uart_base + uartdr) })
 }
 
 pub fn putc(c u8) {

@@ -166,10 +166,45 @@ handle_spx_serror:
 
 handle_lower64_sync:
     SAVE_REGS
-    mrs x0, esr_el1
-    mrs x1, far_el1
-    mov x2, sp
+    mrs x9, esr_el1
+    lsr x10, x9, #26          // EC field (bits [31:26])
+    cmp x10, #0x15             // SVC from AArch64?
+    b.eq handle_svc
+    // Not SVC: generic sync handler (page faults, etc.)
+    mov x0, x9                 // arg0: ESR
+    mrs x1, far_el1            // arg1: FAR
+    mov x2, sp                 // arg2: GPRState pointer
     bl exception__sync_handler
+    RESTORE_REGS
+
+handle_svc:
+    // Syscall dispatch. Saved GPRState is on stack (sp points to x0 slot).
+    // Load syscall number from saved x8 (offset 8*8=64)
+    ldr x9, [sp, #64]
+    // Load original x0-x5 as C args x1-x6 (shift by one for GPRState* in x0)
+    ldp x1, x2, [sp, #0]      // original x0 -> x1, original x1 -> x2
+    ldp x3, x4, [sp, #16]     // original x2 -> x3, original x3 -> x4
+    ldp x5, x6, [sp, #32]     // original x4 -> x5, original x5 -> x6
+    mov x0, sp                 // first C arg = GPRState pointer
+    // Bounds check syscall number
+    cmp x9, #66
+    b.ge .svc_invalid
+    // Dispatch via syscall_table[x9]
+    adrp x10, syscall_table
+    add x10, x10, :lo12:syscall_table
+    ldr x10, [x10, x9, lsl #3]
+    blr x10
+    // Store return values (x0=result, x1=errno) to saved frame x0, x1 positions
+    stp x0, x1, [sp, #0]
+    // Check for pending signals before returning to userspace
+    mov x0, sp
+    bl syscall__leave
+    RESTORE_REGS
+
+.svc_invalid:
+    mov x0, #-1                // return -1
+    mov x1, #38                // ENOSYS
+    stp x0, x1, [sp, #0]
     RESTORE_REGS
 
 handle_lower64_irq:

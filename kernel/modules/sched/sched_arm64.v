@@ -13,6 +13,7 @@ import memory.mmap
 import elf
 import lib
 import errno
+import time
 
 fn C.sched_switch_context(gpr_state &cpulocal.GPRState)
 
@@ -69,6 +70,9 @@ fn get_next_thread() &proc.Thread {
 fn scheduler_timer_handler(_gpr_state voidptr) {
 	gpr_state := unsafe { &cpulocal.GPRState(_gpr_state) }
 	timer.stop()
+
+	// Tick the monotonic/realtime clocks
+	time.timer_handler()
 
 	mut cpu_local := cpulocal.current()
 	katomic.store(mut &cpu_local.is_idle, false)

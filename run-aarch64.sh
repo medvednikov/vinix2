@@ -8,6 +8,7 @@ KERNEL_DIR="$SCRIPT_DIR/kernel"
 BOOT_DIR="$SCRIPT_DIR/boot-image"
 BOOT_DISK="$BOOT_DIR/boot.img"
 OVMF_VARS="/tmp/vinix-efivars.fd"
+INIT_DIR="$SCRIPT_DIR/build-support/init-aarch64"
 
 NO_BUILD=0
 SERIAL_ONLY=0
@@ -19,6 +20,16 @@ for arg in "$@"; do
         --virtio-gpu) VIRTIO_GPU=1 ;;
     esac
 done
+
+# ── Build init program ──
+if [ "$NO_BUILD" -eq 0 ]; then
+    echo "==> Building init program..."
+    mkdir -p "$INIT_DIR"
+    clang -target aarch64-linux-none -nostdlib -c \
+        -o /tmp/vinix-init.o "$INIT_DIR/init.S"
+    ld.lld -m aarch64elf --nostdlib -static \
+        -o "$INIT_DIR/init" /tmp/vinix-init.o
+fi
 
 # ── Build kernel ──
 if [ "$NO_BUILD" -eq 0 ]; then
@@ -73,6 +84,20 @@ if [ ! -f "$BOOT_DISK" ]; then
 
     tar cf /tmp/vinix-initramfs.tar --files-from /dev/null
     mcopy -i "$BOOT_DISK" /tmp/vinix-initramfs.tar ::/boot/initramfs.tar
+fi
+
+# ── Build initramfs with /sbin/init ──
+if [ -f "$INIT_DIR/init" ]; then
+    echo "==> Creating initramfs with /sbin/init..."
+    INITRAMFS_STAGING="/tmp/vinix-initramfs-staging"
+    rm -rf "$INITRAMFS_STAGING"
+    mkdir -p "$INITRAMFS_STAGING/sbin"
+    cp "$INIT_DIR/init" "$INITRAMFS_STAGING/sbin/init"
+    chmod +x "$INITRAMFS_STAGING/sbin/init"
+    # Create a POSIX tar (no extended attributes or macOS metadata)
+    COPYFILE_DISABLE=1 tar cf /tmp/vinix-initramfs.tar -C "$INITRAMFS_STAGING" .
+    mcopy -o -i "$BOOT_DISK" /tmp/vinix-initramfs.tar ::/boot/initramfs.tar
+    rm -rf "$INITRAMFS_STAGING"
 fi
 
 # ── Update kernel (the only step on rebuilds) ──

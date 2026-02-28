@@ -27,6 +27,7 @@ pub const pt_phdr = 0x00000006
 
 pub const abi_sysv = 0x00
 pub const arch_x86_64 = 0x3e
+pub const arch_aarch64 = 0xb7
 pub const bits_le = 0x01
 
 pub const ei_class = 4
@@ -95,7 +96,8 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 	}
 
 	if header.ident[ei_class] != 0x02 || header.ident[ei_data] != bits_le
-		|| header.ident[ei_osabi] != abi_sysv || header.machine != arch_x86_64 {
+		|| header.ident[ei_osabi] != abi_sysv
+		|| (header.machine != arch_x86_64 && header.machine != arch_aarch64) {
 		return error('elf: Unsupported ELF file')
 	}
 

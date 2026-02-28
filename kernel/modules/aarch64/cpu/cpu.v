@@ -455,6 +455,13 @@ __global (
 	fpu_restore      fn (voidptr)
 )
 
+// Syscall: set thread-local storage pointer (TPIDR_EL0)
+// ARM64 equivalent of x86 set_fs_base
+pub fn syscall_set_tls(_ voidptr, addr u64) (u64, u64) {
+	write_tpidr_el0(addr)
+	return 0, 0
+}
+
 pub fn init_fpu_globals() {
 	fpu_save = dummy_fpu_save
 	fpu_restore = dummy_fpu_restore

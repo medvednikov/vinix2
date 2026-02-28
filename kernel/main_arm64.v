@@ -25,6 +25,12 @@ import socket
 import limine
 import gpu.agx.driver as agx_driver
 import gpu.dcp
+import syscall as _
+import syscall.table
+import dev.console
+import dev.streams
+import time
+import userland
 
 @[_linker_section: '.requests']
 @[cinit]
@@ -71,7 +77,22 @@ fn kmain_thread() {
 		print('kmain_thread: skipping GPU/DCP (no device tree)\n')
 	}
 
+	table.init_syscall_table()
+	print('kmain_thread: syscall table done\n')
+
+	streams.initialise()
+	print('kmain_thread: streams done\n')
+
+	console.initialise()
+	print('kmain_thread: console done\n')
+
 	print('\n*** aarch64: Kernel initialisation complete ***\n')
+	print('*** Starting /sbin/init ***\n')
+
+	userland.start_program(false, vfs_root, '/sbin/init', ['/sbin/init'], [],
+		'/dev/console', '/dev/console', '/dev/console') or {
+		panic('Could not start init process')
+	}
 
 	sched.dequeue_and_die()
 }
@@ -190,6 +211,10 @@ fn kmain() {
 		cpu.init_fpu_globals()
 		print('CPU 0 bootstrap done\n')
 	}
+
+	print('init time...\n')
+	time.initialise()
+	print('time done\n')
 
 	print('init sched...\n')
 	sched.initialise()
