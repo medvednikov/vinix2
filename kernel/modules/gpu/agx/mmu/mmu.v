@@ -70,7 +70,7 @@ pub mut:
 
 pub struct UatManager {
 pub mut:
-	contexts       [uat_num_contexts]?&UatContext
+	contexts       [uat_num_contexts]&UatContext
 	kernel_pgtable &pgtable.UatPgtable = unsafe { nil }
 	handoff        &UatHandoff         = unsafe { nil }
 	ttbat_base     u64 // Physical / MMIO base of the TTBAT
@@ -78,7 +78,7 @@ pub mut:
 }
 
 __global (
-	uat_mgr &UatManager = unsafe { nil }
+	uat_mgr = unsafe { &UatManager(nil) }
 )
 
 // Create and initialise the global UAT manager.
@@ -128,7 +128,7 @@ pub fn (mut mgr UatManager) create_context() ?&UatContext {
 
 	// Scan for a free slot (skip slot 0, reserved for kernel)
 	for i := u32(1); i < uat_num_contexts; i++ {
-		if mgr.contexts[i] == none {
+		if mgr.contexts[i] == unsafe { nil } {
 			pt := pgtable.new_pgtable() or { return none }
 
 			ctx := &UatContext{
@@ -172,7 +172,7 @@ pub fn (mut mgr UatManager) destroy_context(ctx &UatContext) {
 		pgtable.destroy(ctx.pgtable)
 	}
 
-	mgr.contexts[id] = none
+	mgr.contexts[id] = unsafe { nil }
 
 	C.printf(c'uat mmu: destroyed context %d\n', id)
 }
@@ -256,7 +256,8 @@ pub fn (mgr &UatManager) map_kernel(iova u64, phys u64, size u64, prot u64) bool
 		return false
 	}
 
-	return mgr.kernel_pgtable.map(iova, phys, size, prot)
+	mut pt := unsafe { mgr.kernel_pgtable }
+	return pt.map(iova, phys, size, prot)
 }
 
 // --- Peterson-style handoff lock (AP side) ---

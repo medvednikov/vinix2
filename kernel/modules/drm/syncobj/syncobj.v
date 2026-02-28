@@ -11,7 +11,7 @@ import aarch64.timer
 
 pub struct FenceWaiter {
 pub mut:
-	callback  fn (&DmaFence)
+	callback  fn (&DmaFence) = unsafe { nil }
 	triggered bool
 }
 
@@ -19,6 +19,7 @@ pub struct DmaFence {
 pub mut:
 	seqno    u64
 	signaled bool
+	error    int // 0 = success, negative = error code
 	context  u64
 	lock     klock.Lock
 	waiters  []&FenceWaiter
@@ -56,6 +57,28 @@ pub fn signal(fence &DmaFence) {
 	f.signaled = true
 
 	// Wake every registered waiter
+	for mut w in f.waiters {
+		if !w.triggered {
+			w.triggered = true
+			w.callback(fence)
+		}
+	}
+
+	f.lock.release()
+}
+
+// Signal a fence with an error code. Marks the fence as signaled with the
+// given error and wakes all waiters. Used when GPU work fails.
+pub fn signal_error(fence &DmaFence, err int) {
+	if fence == unsafe { nil } {
+		return
+	}
+
+	mut f := unsafe { fence }
+	f.lock.acquire()
+	f.error = err
+	f.signaled = true
+
 	for mut w in f.waiters {
 		if !w.triggered {
 			w.triggered = true

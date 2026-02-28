@@ -15,7 +15,7 @@ pub const driver_compute = u32(0x10)
 pub struct DrmIoctl {
 pub:
 	cmd     u32
-	handler fn (&DrmDevice, voidptr) int
+	handler fn (&DrmDevice, voidptr) int = unsafe { nil }
 	flags   u32
 }
 

@@ -84,7 +84,7 @@ pub fn new_afk_context(base u64, size u64) AfkEpContext {
 	}
 
 	half := size / 2
-	virt_base := base + memory.higher_half
+	virt_base := base + higher_half
 
 	tx_hdr := unsafe { &AfkRingHeader(virt_base) }
 	rx_hdr := unsafe { &AfkRingHeader(virt_base + half) }
@@ -109,7 +109,7 @@ pub fn (mut ctx AfkEpContext) send(channel u32, op u32, data []u8) bool {
 		return false
 	}
 
-	hdr := ctx.tx_header
+	mut hdr := ctx.tx_header
 
 	// Validate magic
 	if hdr.magic != afk_magic {
@@ -184,7 +184,7 @@ pub fn (mut ctx AfkEpContext) recv() ?(u32, u32, []u8) {
 		return none
 	}
 
-	hdr := ctx.rx_header
+	mut hdr := ctx.rx_header
 
 	// Check for valid magic
 	if hdr.magic != afk_magic {

@@ -105,3 +105,53 @@ pub mut:
 	out_sync_count u32
 	pad            u32
 }
+
+// Command types for DrmAsahiCmd
+pub const asahi_cmd_render = u32(0)
+pub const asahi_cmd_compute = u32(1)
+
+// Per-command descriptor in the submit command array
+pub struct DrmAsahiCmd {
+pub mut:
+	cmd_type u32
+	flags    u32
+	// Render parameters (used when cmd_type == asahi_cmd_render)
+	result_buf     u64
+	result_size    u32
+	// Vertex buffer
+	vertex_buf     u64
+	vertex_size    u64
+	vertex_count   u32
+	instance_count u32
+	// Fragment buffer
+	frag_buf       u64
+	frag_size      u64
+	// Dimensions
+	width          u32
+	height         u32
+	layers         u32
+	samples        u32
+	tile_width     u32
+	tile_height    u32
+	// Scene / TVB
+	scene_addr     u64
+	tvb_addr       u64
+	// Compute parameters (used when cmd_type == asahi_cmd_compute)
+	compute_buf    u64
+	compute_size   u64
+	wg_x           u32
+	wg_y           u32
+	wg_z           u32
+	grid_x         u32
+	grid_y         u32
+	grid_z         u32
+	shared_mem     u32
+	pad2           u32
+}
+
+// Sync point reference for in/out sync arrays
+pub struct DrmAsahiSyncItem {
+pub mut:
+	handle u32
+	point  u32
+}

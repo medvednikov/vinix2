@@ -23,6 +23,8 @@ import futex
 import pci
 import socket
 import limine
+import gpu.agx.driver as agx_driver
+import gpu.dcp
 
 @[_linker_section: '.requests']
 @[cinit]
@@ -56,8 +58,20 @@ fn kmain_thread() {
 	initramfs.initialise()
 	uart.puts(c'kmain_thread: initramfs done\n')
 
+	// GPU and display drivers (Apple Silicon only, requires device tree)
+	if devicetree.is_available() {
+		uart.puts(c'kmain_thread: init GPU driver...\n')
+		agx_driver.initialise()
+		uart.puts(c'kmain_thread: GPU driver done\n')
+
+		uart.puts(c'kmain_thread: init DCP driver...\n')
+		dcp.initialise()
+		uart.puts(c'kmain_thread: DCP driver done\n')
+	} else {
+		uart.puts(c'kmain_thread: skipping GPU/DCP (no device tree)\n')
+	}
+
 	uart.puts(c'\n*** aarch64: Kernel initialisation complete ***\n')
-	uart.puts(c'*** aarch64: Device drivers and userland not yet ported ***\n')
 
 	sched.dequeue_and_die()
 }

@@ -118,7 +118,7 @@ pub fn (mut h HeapAllocator) alloc(size u64, align u64) ?u64 {
 
 // Mark the allocation at `va` as free. The VA region is not immediately
 // reused; call `gc()` to compact free space at the top.
-pub fn (mut h HeapAllocator) free(va u64) {
+pub fn (mut h HeapAllocator) release(va u64) {
 	h.lock.acquire()
 	defer {
 		h.lock.release()

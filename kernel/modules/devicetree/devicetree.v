@@ -55,6 +55,11 @@ __global (
 	dt_struct  voidptr
 )
 
+// Returns true if the device tree was successfully parsed.
+pub fn is_available() bool {
+	return dt_root != unsafe { nil }
+}
+
 fn be32(ptr voidptr) u32 {
 	p := unsafe { &u8(ptr) }
 	return unsafe {

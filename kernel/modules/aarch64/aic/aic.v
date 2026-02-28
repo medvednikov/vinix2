@@ -36,9 +36,11 @@ const aic_ipi_other = u32(1)
 const aic_ipi_self = u32(0x80000000)
 
 __global (
-	aic_base    = u64(0)
-	aic_nr_irqs = u32(0)
-	aic_lock    klock.Lock
+	aic_base       = u64(0)
+	aic_nr_irqs    = u32(0)
+	aic_lock       klock.Lock
+	aic_hw_handler fn (u32)
+	aic_ipi_handler fn ()
 )
 
 fn aic_read(offset u32) u32 {
@@ -81,13 +83,17 @@ fn aic_dispatch(gpr_state voidptr) {
 
 		match evt_type {
 			aic_event_type_hw {
-				_ = evt & aic_event_irq_mask
-				// TODO: trigger IRQ event once event subsystem is ported
+				irq := evt & aic_event_irq_mask
+				if aic_hw_handler != unsafe { nil } {
+					aic_hw_handler(irq)
+				}
 			}
 			aic_event_type_ipi {
 				// Clear IPI
 				aic_write(aic_ipi_clr, aic_ipi_other)
-				// IPI handler - used for scheduler kick
+				if aic_ipi_handler != unsafe { nil } {
+					aic_ipi_handler()
+				}
 			}
 			else {
 				// No more events
@@ -95,6 +101,16 @@ fn aic_dispatch(gpr_state voidptr) {
 			}
 		}
 	}
+}
+
+// Register a handler for hardware IRQs. The handler receives the IRQ number.
+pub fn register_hw_handler(handler fn (u32)) {
+	aic_hw_handler = handler
+}
+
+// Register a handler for IPI (inter-processor interrupt) events.
+pub fn register_ipi_handler(handler fn ()) {
+	aic_ipi_handler = handler
 }
 
 pub fn mask_irq(irq u32) {

@@ -214,7 +214,7 @@ pub fn (pt &UatPgtable) get_pte(iova u64, allocate bool) ?&u64 {
 // Map a single 16KB GPU page.
 // `iova` and `phys` must be 16KB-aligned.
 // `prot` contains the desired PTE attribute bits (AP, SH, memattr, etc.).
-pub fn (pt &UatPgtable) map_page(iova u64, phys u64, prot u64) bool {
+pub fn (mut pt UatPgtable) map_page(iova u64, phys u64, prot u64) bool {
 	pt.lock.acquire()
 	defer {
 		pt.lock.release()
@@ -235,7 +235,7 @@ pub fn (pt &UatPgtable) map_page(iova u64, phys u64, prot u64) bool {
 
 // Map a contiguous range of GPU pages.
 // `size` is rounded up to the next 16KB boundary.
-pub fn (pt &UatPgtable) map(iova u64, phys u64, size u64, prot u64) bool {
+pub fn (mut pt UatPgtable) map(iova u64, phys u64, size u64, prot u64) bool {
 	if size == 0 {
 		return true
 	}
@@ -254,7 +254,7 @@ pub fn (pt &UatPgtable) map(iova u64, phys u64, size u64, prot u64) bool {
 }
 
 // Unmap a single 16KB GPU page.
-fn (pt &UatPgtable) unmap_page(iova u64) {
+fn (mut pt UatPgtable) unmap_page(iova u64) {
 	pt.lock.acquire()
 	defer {
 		pt.lock.release()
@@ -268,7 +268,7 @@ fn (pt &UatPgtable) unmap_page(iova u64) {
 }
 
 // Unmap a contiguous range of GPU pages.
-pub fn (pt &UatPgtable) unmap(iova u64, size u64) {
+pub fn (mut pt UatPgtable) unmap(iova u64, size u64) {
 	if size == 0 {
 		return
 	}

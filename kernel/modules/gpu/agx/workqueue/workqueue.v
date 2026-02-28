@@ -121,8 +121,9 @@ pub fn (mut wq WorkQueue) complete(slot u32, error u32) {
 	if item.fence != unsafe { nil } {
 		if error == work_err_none {
 			syncobj.signal(item.fence)
+		} else {
+			syncobj.signal_error(item.fence, -int(error))
 		}
-		// TODO: signal error fences
 	}
 
 	if wq.pending_count > 0 {

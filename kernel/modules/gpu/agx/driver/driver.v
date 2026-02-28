@@ -103,8 +103,7 @@ pub fn initialise() {
 		return
 	}
 	stamp_va := u64(0x10_0000)
-	gpu_event_mgr := event.new_event_manager(stamp_va, stamp_phys)
-	_ = gpu_event_mgr
+	gpu_event_mgr = event.new_event_manager(stamp_va, stamp_phys)
 
 	// Step 7: Create GPU resources, RTKit, and GpuManager
 	gpu_res := regs.new_resources(gpu_base)

@@ -37,8 +37,8 @@ pub fn create(size u64) ?&GemObject {
 		return none
 	}
 
-	aligned_size := lib.align_up(size, memory.page_size)
-	pages := aligned_size / memory.page_size
+	aligned_size := lib.align_up(size, page_size)
+	pages := aligned_size / page_size
 
 	phys := memory.pmm_alloc(pages)
 	if phys == 0 {
@@ -61,7 +61,7 @@ pub fn create(size u64) ?&GemObject {
 		size:        aligned_size
 		refcount:    1
 		phys_addr:   u64(phys)
-		virt_addr:   u64(phys) + memory.higher_half
+		virt_addr:   u64(phys) + higher_half
 		mmap_offset: mmap_off
 	}
 
@@ -85,7 +85,7 @@ pub fn destroy(obj &GemObject) {
 	gem_objects_lock.release()
 
 	if obj.phys_addr != 0 {
-		pages := obj.size / memory.page_size
+		pages := obj.size / page_size
 		memory.pmm_free(voidptr(obj.phys_addr), pages)
 	}
 }
