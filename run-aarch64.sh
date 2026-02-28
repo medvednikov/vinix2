@@ -74,20 +74,23 @@ mcopy -o -i "$BOOT_DISK" "$KERNEL_DIR/bin/vinix" ::/boot/vinix
 # ── Launch QEMU ──
 echo "==> Starting QEMU (Ctrl-A X to quit)..."
 
-DISPLAY_FLAGS="-device ramfb"
+DISPLAY_FLAGS="-device ramfb -serial stdio"
 if [ "$SERIAL_ONLY" -eq 1 ]; then
     DISPLAY_FLAGS="-nographic"
 fi
 
+ACCEL_FLAGS="-accel hvf -cpu host"
+if [ "${USE_TCG:-0}" -eq 1 ]; then
+    ACCEL_FLAGS="-accel tcg -cpu cortex-a72"
+fi
+
 exec qemu-system-aarch64 \
-    -machine virt \
-    -accel hvf \
-    -cpu host \
+    -machine virt,gic-version=3 \
+    $ACCEL_FLAGS \
     -m 512 \
     -smp 2 \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive if=pflash,format=raw,file="$OVMF_VARS" \
     -drive format=raw,file="$BOOT_DISK" \
     $DISPLAY_FLAGS \
-    -serial stdio \
     -no-reboot

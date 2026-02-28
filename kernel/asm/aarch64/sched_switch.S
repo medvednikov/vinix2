@@ -7,9 +7,10 @@
 sched_switch_context:
     // x0 holds the GPRState pointer
 
-    // Restore system state
+    // Restore stack pointer for both EL1h (kernel) and EL0t (user) returns
     ldr x1, [x0, #248]
-    msr sp_el0, x1
+    msr sp_el0, x1   // For EL0 (user) threads
+    mov sp, x1        // For EL1h (kernel) threads
     ldr x1, [x0, #256]
     msr elr_el1, x1
     ldr x1, [x0, #264]

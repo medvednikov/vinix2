@@ -1,14 +1,16 @@
 @[has_globals]
 module timer
 
-// ARM Generic Timer for Apple Silicon
-// Uses CNTFRQ_EL0 (24 MHz on M1), CNTP_TVAL_EL0 for oneshot,
-// CNTPCT_EL0 for monotonic counter
+// ARM Generic Timer for AArch64
+// Uses CNTV (Virtual Timer) which works under both bare-metal and HVF.
+// CNTFRQ_EL0 provides frequency, CNTV_TVAL_EL0 for oneshot countdown,
+// CNTVCT_EL0 for monotonic counter.
+// The virtual timer interrupt is PPI 27 (INTID 27).
 
 import aarch64.cpu
 
 __global (
-	timer_freq = u64(0) // Hz (typically 24000000 on M1)
+	timer_freq = u64(0) // Hz (typically 24000000 on M1, varies on QEMU)
 )
 
 pub fn initialise() {
@@ -23,17 +25,17 @@ pub fn initialise() {
 pub fn oneshot(us u64) {
 	ticks := us * timer_freq / 1000000
 
-	// Set the timer value
-	cpu.write_cntp_tval_el0(ticks)
+	// Set the timer countdown value
+	cpu.write_cntv_tval_el0(ticks)
 
 	// Enable timer, unmask interrupt (ENABLE=1, IMASK=0)
-	cpu.write_cntp_ctl_el0(1)
+	cpu.write_cntv_ctl_el0(1)
 }
 
 // Stop the timer
 pub fn stop() {
 	// Disable timer (ENABLE=0, IMASK=1)
-	cpu.write_cntp_ctl_el0(0x2)
+	cpu.write_cntv_ctl_el0(0x2)
 }
 
 // Get current counter value (monotonic, never resets)
@@ -69,7 +71,7 @@ pub fn busywait_us(us u64) {
 
 // Check if timer interrupt is pending
 pub fn is_pending() bool {
-	ctl := cpu.read_cntp_ctl_el0()
+	ctl := cpu.read_cntv_ctl_el0()
 	// ISTATUS (bit 2) indicates interrupt pending
 	return ctl & (1 << 2) != 0
 }

@@ -263,6 +263,34 @@ pub fn write_cntp_tval_el0(value u64) {
 	}
 }
 
+// Virtual timer (CNTV) registers -- used under HVF where physical timer is trapped
+pub fn read_cntv_ctl_el0() u64 {
+	mut ret := u64(0)
+	asm volatile aarch64 {
+		mrs ret, cntv_ctl_el0
+		; =r (ret)
+	}
+	return ret
+}
+
+pub fn write_cntv_ctl_el0(value u64) {
+	asm volatile aarch64 {
+		msr cntv_ctl_el0, value
+		isb
+		; ; r (value)
+		; memory
+	}
+}
+
+pub fn write_cntv_tval_el0(value u64) {
+	asm volatile aarch64 {
+		msr cntv_tval_el0, value
+		isb
+		; ; r (value)
+		; memory
+	}
+}
+
 pub fn read_currentel() u64 {
 	mut ret := u64(0)
 	asm volatile aarch64 {
@@ -427,7 +455,7 @@ __global (
 	fpu_restore      fn (voidptr)
 )
 
-fn init_fpu_globals() {
+pub fn init_fpu_globals() {
 	fpu_save = dummy_fpu_save
 	fpu_restore = dummy_fpu_restore
 }

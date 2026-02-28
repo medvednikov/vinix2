@@ -17,11 +17,18 @@ const arm64_pte_ap_user = u64(1) << 6 // AP[1]=1 -> EL0 access
 const arm64_pte_pxn = u64(1) << 53
 const arm64_pte_uxn = u64(1) << 54
 const arm64_pte_attr_normal = u64(0) << 2 // MAIR index 0
+const arm64_pte_attr_device = u64(1) << 2 // MAIR index 1 (Device-nGnRnE)
 const arm64_pte_table = u64(0b11)
 
 // Translate portable flags into an ARM64 L3 page descriptor.
 fn portable_to_arm64_pte(phys u64, flags u64) u64 {
-	mut pte := (phys & pte_flags_mask) | arm64_pte_valid | arm64_pte_af | arm64_pte_sh_inner | arm64_pte_attr_normal
+	mut attr := arm64_pte_attr_normal
+	mut sh := arm64_pte_sh_inner
+	if flags & pte_device != 0 {
+		attr = arm64_pte_attr_device
+		sh = u64(0) // Device memory must not be shareable
+	}
+	mut pte := (phys & pte_flags_mask) | arm64_pte_valid | arm64_pte_af | sh | attr
 
 	if flags & pte_noexec != 0 {
 		pte |= arm64_pte_pxn | arm64_pte_uxn
@@ -242,9 +249,15 @@ pub fn vmm_init() {
 	data_len := u64(voidptr(C.data_end)) - data_virt
 	map_kernel_span(data_virt, data_phys, data_len, pte_present | pte_noexec | pte_writable)
 
-	// Map first 4GB of physical memory into HHDM
+	// Map first 4GB of physical memory into HHDM.
+	// QEMU virt device MMIO range (0x00000000-0x3FFFFFFF) uses Device memory type.
+	// Everything else uses Normal cacheable.
 	for i := u64(0); i < 0x100000000; i += page_size {
-		kernel_pagemap.map_page(i + higher_half, i, pte_present | pte_noexec | pte_writable) or {
+		mut flags := pte_present | pte_noexec | pte_writable
+		if i < u64(0x40000000) {
+			flags |= pte_device
+		}
+		kernel_pagemap.map_page(i + higher_half, i, flags) or {
 			panic('vmm init failure')
 		}
 	}

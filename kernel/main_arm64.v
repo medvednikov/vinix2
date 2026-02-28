@@ -4,12 +4,16 @@ module main
 import memory
 import term
 import lib.stubs
+import aarch64.cpu
+import aarch64.cpu.local as cpulocal
 import aarch64.exception
 import aarch64.aic
+import aarch64.gic
 import aarch64.timer
 import aarch64.smp
 import aarch64.pmgr
 import aarch64.uart
+import aarch64.kio
 import devicetree
 import initramfs
 import fs
@@ -117,10 +121,10 @@ fn kmain() {
 	// Apple-specific hardware init (only with device tree / Apple Silicon)
 	if have_dt {
 		// Apple Interrupt Controller
-		aic_base := get_dt_base('apple,aic2', 0)
-		if aic_base != 0 {
+		aic_phys := get_dt_base('apple,aic2', 0)
+		if aic_phys != 0 {
 			uart.puts(c'init aic...\n')
-			aic.initialise(aic_base)
+			aic.initialise(aic_phys)
 			uart.puts(c'aic done\n')
 		}
 
@@ -140,6 +144,34 @@ fn kmain() {
 	timer.initialise()
 	uart.puts(c'timer done\n')
 
+	// Test: MMIO read from UART address using kio (Device memory)
+	uart.puts(c'testing MMIO read via kio...\n')
+	uart_test_addr := memory.get_hhdm_offset() + u64(0x09000018) // UARTFR (flags register)
+	uart_fr := kio.mmin32(unsafe { &u32(uart_test_addr) })
+	uart.puts(c'UART FR=0x')
+	// Print hex manually
+	{
+		hex := c'0123456789abcdef'
+		mut v := u64(uart_fr)
+		mut buf := [9]u8{}
+		for i := 7; i >= 0; i-- {
+			buf[i] = u8(unsafe { hex[v & 0xf] })
+			v >>= 4
+		}
+		buf[8] = 0
+		for i := 0; i < 8; i++ {
+			uart.putc(buf[i])
+		}
+	}
+	uart.putc(u8(`\n`))
+
+	// Interrupt controller: GIC for QEMU virt, AIC for Apple Silicon
+	if !have_dt {
+		uart.puts(c'init gic (QEMU virt)...\n')
+		gic.initialise(memory.get_hhdm_offset())
+		uart.puts(c'gic done\n')
+	}
+
 	// PCI (requires ECAM base from device tree)
 	if have_dt {
 		uart.puts(c'init pci...\n')
@@ -156,18 +188,29 @@ fn kmain() {
 		uart.puts(c'smp done\n')
 	} else {
 		uart.puts(c'skipping SMP (no device tree)\n')
+		// Bootstrap CPU 0 manually (normally done by SMP init)
+		uart.puts(c'bootstrapping CPU 0...\n')
+		mut cpu_local := unsafe { &cpulocal.Local(memory.malloc(sizeof(cpulocal.Local))) }
+		cpu_local.cpu_number = 0
+		cpu_local.timer_freq = cpu.read_cntfrq_el0()
+		cpu_locals << cpu_local
+		cpu.write_tpidr_el1(0)
+		cpu.init_fpu_globals()
+		uart.puts(c'CPU 0 bootstrap done\n')
 	}
 
 	uart.puts(c'init sched...\n')
 	sched.initialise()
+	// Wire scheduler's timer handler to the interrupt controller
+	gic.set_timer_handler(sched.get_timer_handler())
 	uart.puts(c'sched done\n')
 
-	// TODO: On QEMU virt, timer interrupts require GIC init.
-	// For now, call kmain_thread directly instead of via scheduler.
-	uart.puts(c'calling kmain_thread directly (no scheduler yet)\n')
-	kmain_thread()
+	// Test SGI before spawning (with interrupts disabled)
+	gic.test_sgi()
 
-	// Once GIC is set up, use:
-	// spawn kmain_thread()
-	// sched.await()
+	uart.puts(c'spawning kmain_thread via scheduler...\n')
+	spawn kmain_thread()
+	uart.puts(c'spawn done, calling await...\n')
+
+	sched.await()
 }

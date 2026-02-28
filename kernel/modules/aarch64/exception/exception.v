@@ -3,6 +3,7 @@ module exception
 
 import aarch64.cpu
 import aarch64.cpu.local as cpulocal
+import aarch64.uart
 import lib
 import memory.mmap
 
@@ -39,9 +40,37 @@ pub fn sync_handler(esr u64, far u64, gpr_state &cpulocal.GPRState) {
 }
 
 fn fault_handler(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState) {
-	C.printf(c'FATAL: Exception class 0x%llx, ESR=0x%llx FAR=0x%llx PC=0x%llx\n',
-		ec, esr, far, gpr_state.pc)
-	lib.kpanic(gpr_state, c'Unhandled exception')
+	uart.puts(c'FATAL EXCEPTION: ec=0x')
+	uart_put_hex(ec)
+	uart.puts(c' esr=0x')
+	uart_put_hex(esr)
+	uart.puts(c' far=0x')
+	uart_put_hex(far)
+	uart.puts(c' pc=0x')
+	uart_put_hex(gpr_state.pc)
+	uart.puts(c'\n')
+	for {}
+}
+
+fn uart_put_hex(val u64) {
+	hex := c'0123456789abcdef'
+	mut buf := [17]u8{}
+	mut i := 16
+	buf[i] = 0
+	mut v := val
+	if v == 0 {
+		uart.putc(u8(`0`))
+		return
+	}
+	for v > 0 && i > 0 {
+		i--
+		buf[i] = u8(unsafe { hex[v & 0xf] })
+		v >>= 4
+	}
+	for i < 16 {
+		uart.putc(buf[i])
+		i++
+	}
 }
 
 // Called from vectors.S for IRQ exceptions
@@ -59,6 +88,7 @@ fn default_irq_dispatch(_ voidptr) {
 }
 
 pub fn irq_dispatch(gpr_state &cpulocal.GPRState) {
+	uart.puts(c'[irq] dispatch\n')
 	irq_dispatch_fn(voidptr(gpr_state))
 }
 
