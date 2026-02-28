@@ -7,16 +7,20 @@
 sched_switch_context:
     // x0 holds the GPRState pointer
 
-    // Restore stack pointer for both EL1h (kernel) and EL0t (user) returns
-    ldr x1, [x0, #248]
-    msr sp_el0, x1   // For EL0 (user) threads
-    mov sp, x1        // For EL1h (kernel) threads
+    // Restore ELR_EL1 (return PC) and SPSR_EL1 first, before touching SP
     ldr x1, [x0, #256]
     msr elr_el1, x1
     ldr x1, [x0, #264]
     msr spsr_el1, x1
 
-    // Restore general purpose registers (skip x0/x1 for now, restore last)
+    // Restore stack pointer.
+    // NOTE: We write SP_EL0 only for user threads (SPSR.M == EL0t).
+    // Under HVF, `msr SP_EL0` hangs, so for now we only set SP_EL1
+    // (kernel threads use EL1h mode).
+    ldr x1, [x0, #248]
+    mov sp, x1
+
+    // Restore general purpose registers
     ldp x2, x3, [x0, #16]
     ldp x4, x5, [x0, #32]
     ldp x6, x7, [x0, #48]
@@ -37,4 +41,5 @@ sched_switch_context:
     // Restore x0 and x1 last (x0 is the pointer itself)
     ldp x0, x1, [x0, #0]
 
+    isb
     eret

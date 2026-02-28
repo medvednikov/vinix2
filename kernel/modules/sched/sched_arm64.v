@@ -3,6 +3,7 @@ module sched
 
 import aarch64.cpu
 import aarch64.cpu.local as cpulocal
+import aarch64.gic
 import aarch64.timer
 import aarch64.uart
 import katomic
@@ -68,15 +69,12 @@ fn get_next_thread() &proc.Thread {
 fn scheduler_timer_handler(_gpr_state voidptr) {
 	gpr_state := unsafe { &cpulocal.GPRState(_gpr_state) }
 	timer.stop()
-	uart.puts(c'[sched] timer handler entered\n')
 
 	mut cpu_local := cpulocal.current()
 	katomic.store(mut &cpu_local.is_idle, false)
-	uart.puts(c'[sched] got cpu_local\n')
 
 	mut current_thread := proc.current_thread()
 	mut next_thread := get_next_thread()
-	uart.puts(c'[sched] got threads\n')
 
 	if unsafe { current_thread != 0 } {
 		current_thread.yield_await.release()
@@ -120,7 +118,6 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 	timer.oneshot(current_thread.timeslice)
 
 	// Restore ARM64 GPR state and return via eret (does not return).
-	uart.puts(c'[sched] switching context\n')
 	C.sched_switch_context(&current_thread.gpr_state)
 }
 
@@ -451,82 +448,35 @@ pub fn new_process(old_process &proc.Process, pagemap &memory.Pagemap) ?&proc.Pr
 }
 
 pub fn await() {
-	uart.puts(c'[await] starting idle loop\n')
-
-	// Print current DAIF
-	mut daif_val := u64(0)
-	asm volatile aarch64 {
-		mrs daif_val, daif
-		; =r (daif_val)
-		; ; memory
-	}
-	uart.puts(c'[await] DAIF=0x')
-	await_put_hex(daif_val)
-	uart.putc(u8(`\n`))
-
-	// Read CurrentEL
-	mut el_val := u64(0)
-	asm volatile aarch64 {
-		mrs el_val, currentel
-		; =r (el_val)
-	}
-	uart.puts(c'[await] CurrentEL=0x')
-	await_put_hex(el_val)
-	uart.puts(c' (EL')
-	await_put_hex((el_val >> 2) & 3)
-	uart.puts(c')\n')
-
-	// Arm virtual timer for 50ms
+	// Arm virtual timer for scheduler tick (50ms)
 	freq := cpu.read_cntfrq_el0()
-	uart.puts(c'[await] CNTFRQ=')
-	await_put_hex(freq)
-	uart.putc(u8(`\n`))
-
-	ticks := freq / 20 // 50ms
-	uart.puts(c'[await] arming vtimer, ticks=')
-	await_put_hex(ticks)
-	uart.putc(u8(`\n`))
-
+	ticks := freq / 20
 	cpu.write_cntv_tval_el0(ticks)
 	cpu.write_cntv_ctl_el0(1)
 
-	// Now enable interrupts and enter WFI loop
-	// The timer IRQ should fire and take us to the exception vector
-	uart.puts(c'[await] enabling interrupts + WFI...\n')
-	cpu.interrupt_toggle(true)
-
-	// Verify DAIF is clear
-	asm volatile aarch64 {
-		mrs daif_val, daif
-		; =r (daif_val)
-		; ; memory
-	}
-	uart.puts(c'[await] DAIF after enable=0x')
-	await_put_hex(daif_val)
-	uart.putc(u8(`\n`))
+	// HVF doesn't inject IRQs to guest CPU. Use polling mode:
+	// keep interrupts disabled, poll CNTV_CTL ISTATUS, and call
+	// the GIC dispatch handler directly when the timer fires.
+	cpu.interrupt_toggle(false)
 
 	for {
-		cpu.wfi()
+		vctl := cpu.read_cntv_ctl_el0()
+		if vctl & 0x4 != 0 {
+			// Timer fired. Acknowledge via GIC and dispatch.
+			intid := gic.poll_iar1()
+			if intid < 1023 {
+				gic.dispatch_polled(intid, unsafe { nil })
+			}
+
+			// Re-arm timer for next tick
+			cpu.write_cntv_tval_el0(ticks)
+			cpu.write_cntv_ctl_el0(1)
+		}
+
+		asm volatile aarch64 {
+			yield
+			; ; ; memory
+		}
 	}
 }
 
-fn await_put_hex(val u64) {
-	hex := c'0123456789abcdef'
-	mut buf := [17]u8{}
-	mut i := 16
-	buf[i] = 0
-	mut v := val
-	if v == 0 {
-		uart.putc(u8(`0`))
-		return
-	}
-	for v > 0 && i > 0 {
-		i--
-		buf[i] = u8(unsafe { hex[v & 0xf] })
-		v >>= 4
-	}
-	for i < 16 {
-		uart.putc(buf[i])
-		i++
-	}
-}

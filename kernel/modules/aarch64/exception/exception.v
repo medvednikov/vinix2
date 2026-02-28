@@ -88,7 +88,6 @@ fn default_irq_dispatch(_ voidptr) {
 }
 
 pub fn irq_dispatch(gpr_state &cpulocal.GPRState) {
-	uart.puts(c'[irq] dispatch\n')
 	irq_dispatch_fn(voidptr(gpr_state))
 }
 

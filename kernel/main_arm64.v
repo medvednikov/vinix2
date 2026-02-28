@@ -13,7 +13,6 @@ import aarch64.timer
 import aarch64.smp
 import aarch64.pmgr
 import aarch64.uart
-import aarch64.kio
 import devicetree
 import initramfs
 import fs
@@ -144,27 +143,6 @@ fn kmain() {
 	timer.initialise()
 	uart.puts(c'timer done\n')
 
-	// Test: MMIO read from UART address using kio (Device memory)
-	uart.puts(c'testing MMIO read via kio...\n')
-	uart_test_addr := memory.get_hhdm_offset() + u64(0x09000018) // UARTFR (flags register)
-	uart_fr := kio.mmin32(unsafe { &u32(uart_test_addr) })
-	uart.puts(c'UART FR=0x')
-	// Print hex manually
-	{
-		hex := c'0123456789abcdef'
-		mut v := u64(uart_fr)
-		mut buf := [9]u8{}
-		for i := 7; i >= 0; i-- {
-			buf[i] = u8(unsafe { hex[v & 0xf] })
-			v >>= 4
-		}
-		buf[8] = 0
-		for i := 0; i < 8; i++ {
-			uart.putc(buf[i])
-		}
-	}
-	uart.putc(u8(`\n`))
-
 	// Interrupt controller: GIC for QEMU virt, AIC for Apple Silicon
 	if !have_dt {
 		uart.puts(c'init gic (QEMU virt)...\n')
@@ -204,9 +182,6 @@ fn kmain() {
 	// Wire scheduler's timer handler to the interrupt controller
 	gic.set_timer_handler(sched.get_timer_handler())
 	uart.puts(c'sched done\n')
-
-	// Test SGI before spawning (with interrupts disabled)
-	gic.test_sgi()
 
 	uart.puts(c'spawning kmain_thread via scheduler...\n')
 	spawn kmain_thread()

@@ -1,27 +1,79 @@
 @[has_globals]
 module gic
 
-// GICv3 driver for QEMU virt machine with HVF (Apple platform vGIC).
+// GICv3 driver for QEMU virt machine.
 //
-// With QEMU 10.x + HVF on macOS, the GIC is managed by Apple's
-// Hypervisor.framework vGIC. GICD/GICR MMIO is NOT accessible from
-// the guest (reads hang). Instead, HVF pre-configures the distributor
-// and redistributor, and the guest only needs to set up the CPU
-// interface via ICC system registers.
+// QEMU 10.x emulates GICv3 in userspace (no platform vGIC in QEMU 10.2).
+// GICD and GICR are accessed via MMIO, with QEMU handling Stage 2 data
+// aborts. The CPU interface uses ICC system registers.
 //
-// For bare-metal Apple Silicon (AIC), see the aic module instead.
+// UEFI firmware disables all interrupts and the distributor before
+// handing off to the OS, so we must fully reinitialise.
 
 import aarch64.cpu
 import aarch64.exception
 import aarch64.uart
 
 // Interrupt IDs
-const intid_timer = u32(27)      // EL1 Virtual Timer PPI (INTID 27)
+const intid_timer = u32(27) // EL1 Virtual Timer PPI (INTID 27)
 const intid_spurious = u32(1023)
+
+// QEMU virt GIC addresses (from DTB: intc@8000000)
+const gicd_base_phys = u64(0x08000000)
+const gicr_base_phys = u64(0x080a0000)
+
+// GICD register offsets
+const gicd_ctlr = u64(0x0000)
+
+// GICD_CTLR bits
+const gicd_ctlr_enable_grp1_ns = u64(1) << 1
+const gicd_ctlr_are_ns = u64(1) << 4
+
+// GICR register offsets (from GICR base)
+const gicr_igroupr0 = u64(0x10080) // Interrupt group (0=G0, 1=G1NS)
+const gicr_isenabler0 = u64(0x10100) // Set-enable
+const gicr_icpendr0 = u64(0x10280) // Clear-pending
+const gicr_ipriorityr_base = u64(0x10400) // Priority (byte per INTID)
 
 __global (
 	gic_timer_callback fn (voidptr)
+	gicd_base          u64
+	gicr_base          u64
 )
+
+// ── MMIO helpers ──
+// Use direct pointer dereference (V inline asm for ldr/str generates
+// incorrect code on aarch64). DSB/DMB barriers ensure Device memory ordering.
+
+fn gicd_read32(offset u64) u32 {
+	addr := gicd_base + offset
+	val := unsafe { *&u32(addr) }
+	cpu.dmb_ish()
+	return val
+}
+
+fn gicd_write32(offset u64, val u32) {
+	addr := gicd_base + offset
+	cpu.dmb_ish()
+	unsafe {
+		*&u32(addr) = val
+	}
+}
+
+fn gicr_read32(offset u64) u32 {
+	addr := gicr_base + offset
+	val := unsafe { *&u32(addr) }
+	cpu.dmb_ish()
+	return val
+}
+
+fn gicr_write32(offset u64, val u32) {
+	addr := gicr_base + offset
+	cpu.dmb_ish()
+	unsafe {
+		*&u32(addr) = val
+	}
+}
 
 // ── ICC system register access ──
 
@@ -94,7 +146,7 @@ fn write_icc_igrpen1(v u64) {
 	}
 }
 
-// ── Diagnostic helpers ──
+// ── Hex output helper ──
 
 fn gic_put_hex(val u64) {
 	hex := c'0123456789abcdef'
@@ -117,195 +169,75 @@ fn gic_put_hex(val u64) {
 	}
 }
 
-fn read_icc_pmr() u64 {
-	mut val := u64(0)
-	asm volatile aarch64 {
-		mrs val, icc_pmr_el1
-		; =r (val)
-		; ; memory
-	}
-	return val
-}
-
-fn read_icc_igrpen1() u64 {
-	mut val := u64(0)
-	asm volatile aarch64 {
-		mrs val, icc_igrpen1_el1
-		; =r (val)
-		; ; memory
-	}
-	return val
-}
-
-fn read_icc_ctlr() u64 {
-	mut val := u64(0)
-	asm volatile aarch64 {
-		mrs val, icc_ctlr_el1
-		; =r (val)
-		; ; memory
-	}
-	return val
-}
-
-fn read_icc_hppir1() u32 {
-	mut val := u64(0)
-	asm volatile aarch64 {
-		mrs val, icc_hppir1_el1
-		; =r (val)
-		; ; memory
-	}
-	return u32(val)
-}
-
-// Generate a self-targeted SGI (software-generated interrupt)
-fn send_sgi1_self(intid u32) {
-	// ICC_SGI1R_EL1: bits 27:24 = INTID, bits 15:0 = target list
-	val := u64(intid & 0xf) << 24 | u64(1) << 0 // targetlist bit 0 = CPU 0
-	asm volatile aarch64 {
-		msr icc_sgi1r_el1, val
-		isb
-		; ; r (val)
-		; memory
-	}
-}
-
 // ── Public API ──
 
 pub fn initialise(hhdm u64) {
-	// With HVF platform vGIC, the distributor and redistributor are
-	// pre-configured by the hypervisor. We only need to set up the
-	// CPU interface via ICC system registers.
+	gicd_base = hhdm + gicd_base_phys
+	gicr_base = hhdm + gicr_base_phys
 
-	uart.puts(c'  gic: configuring CPU interface (ICC regs only)...\n')
+	uart.puts(c'  gic: GICD at 0x')
+	gic_put_hex(gicd_base)
+	uart.puts(c' GICR at 0x')
+	gic_put_hex(gicr_base)
+	uart.putc(u8(`\n`))
 
-	// Enable system register access
-	write_icc_sre(read_icc_sre() | 0x7) // SRE=1, DFB=1, DIB=1
+	// ── Step 1: Enable ICC system registers ──
+	write_icc_sre(read_icc_sre() | 0x7)
 	cpu.isb()
 
-	sre := read_icc_sre()
-	uart.puts(c'  gic: ICC_SRE=0x')
-	gic_put_hex(sre)
-	uart.putc(u8(`\n`))
-
-	// Set priority mask to accept all priorities
-	write_icc_pmr(0xFF)
-
-	// No sub-priority bits
-	write_icc_bpr1(0)
-
-	// EOImode=0 (write to EOIR both drops priority and deactivates)
-	write_icc_ctlr(0)
-
-	// Enable Group 1 interrupts
-	write_icc_igrpen1(1)
-
-	// Also try enabling Group 0 (FIQ) interrupts -- the platform vGIC
-	// may route some interrupts as Group 0.
-	mut grp0_val := u64(1)
-	asm volatile aarch64 {
-		msr icc_igrpen0_el1, grp0_val
-		; ; r (grp0_val)
-		; memory
-	}
+	// ── Step 2: Configure GICD (distributor) ──
+	// Enable distributor with ARE (affinity routing) and Group 1 NS
+	gicd_write32(gicd_ctlr, u32(gicd_ctlr_are_ns | gicd_ctlr_enable_grp1_ns))
 	cpu.isb()
 
-	// Read back Group 0 enable
-	mut grp0_rb := u64(0)
-	asm volatile aarch64 {
-		mrs grp0_rb, icc_igrpen0_el1
-		; =r (grp0_rb)
-		; ; memory
+	// ── Step 3: Configure GICR (redistributor) for CPU 0 ──
+	// Wake up redistributor (clear ProcessorSleep if needed)
+	waker := gicr_read32(0x14)
+	if waker & 0x2 != 0 {
+		gicr_write32(0x14, waker & ~u32(0x2))
+		for gicr_read32(0x14) & 0x4 != 0 {
+		}
 	}
-	uart.puts(c'  gic: ICC_IGRPEN0=0x')
-	gic_put_hex(grp0_rb)
-	uart.putc(u8(`\n`))
 
-	// Readback ICC state
-	uart.puts(c'  gic: ICC_PMR=0x')
-	gic_put_hex(read_icc_pmr())
-	uart.puts(c' IGRPEN1=0x')
-	gic_put_hex(read_icc_igrpen1())
-	uart.puts(c' CTLR=0x')
-	gic_put_hex(read_icc_ctlr())
-	uart.putc(u8(`\n`))
+	// Set all SGIs/PPIs (INTIDs 0-31) to Group 1 Non-Secure
+	gicr_write32(gicr_igroupr0, u32(0xFFFFFFFF))
+
+	// Clear all pending interrupts
+	gicr_write32(gicr_icpendr0, u32(0xFFFFFFFF))
+
+	// Set priority for all SGIs/PPIs to 0xA0 (reasonable default)
+	for off := u64(0); off < 32; off += 4 {
+		gicr_write32(gicr_ipriorityr_base + off, u32(0xA0A0A0A0))
+	}
+
+	// Enable timer PPI (INTID 27) and SGIs 0-15
+	gicr_write32(gicr_isenabler0, u32(1) << 27 | u32(0xFFFF))
+
+	// ── Step 4: Configure ICC (CPU interface) ──
+	write_icc_pmr(0xFF) // Accept all priorities
+	write_icc_bpr1(0) // No sub-priority bits
+	write_icc_ctlr(0) // EOImode=0
+	write_icc_igrpen1(1) // Enable Group 1 interrupts
+	cpu.isb()
 
 	// Register as global IRQ dispatch handler
 	exception.register_irq_dispatch(gic_dispatch)
-
-	uart.puts(c'  gic: GICv3 init complete (platform vGIC)\n')
 }
 
 pub fn set_timer_handler(handler fn (voidptr)) {
 	gic_timer_callback = handler
 }
 
-// Test: send SGI 0 to self and check if HPPIR1 sees it (call with interrupts disabled)
-pub fn test_sgi() {
-	uart.puts(c'[gic] sending SGI 0 to self...\n')
-	send_sgi1_self(0)
-	cpu.isb()
-
-	// Check HPPIR1
-	hppir := read_icc_hppir1()
-	uart.puts(c'[gic] HPPIR1 after SGI=')
-	gic_put_hex(u64(hppir))
-	uart.putc(u8(`\n`))
-
-	// Also check Group 0
-	mut hppir0 := u64(0)
-	asm volatile aarch64 {
-		mrs hppir0, icc_hppir0_el1
-		; =r (hppir0)
-		; ; memory
-	}
-	uart.puts(c'[gic] HPPIR0 after SGI=')
-	gic_put_hex(hppir0)
-	uart.putc(u8(`\n`))
-
-	if hppir < 1023 {
-		uart.puts(c'[gic] SGI visible in Group 1!\n')
-		intid := read_icc_iar1()
-		uart.puts(c'[gic] IAR1=')
-		gic_put_hex(u64(intid))
-		uart.putc(u8(`\n`))
-		write_icc_eoir1(intid)
-	} else if u32(hppir0) < 1023 {
-		uart.puts(c'[gic] SGI visible in Group 0 (FIQ)!\n')
-		// ACK via IAR0
-		mut iar0_val := u64(0)
-		asm volatile aarch64 {
-			mrs iar0_val, icc_iar0_el1
-			; =r (iar0_val)
-			; ; memory
-		}
-		uart.puts(c'[gic] IAR0=')
-		gic_put_hex(iar0_val)
-		uart.putc(u8(`\n`))
-		eoir0_v := iar0_val
-		asm volatile aarch64 {
-			msr icc_eoir0_el1, eoir0_v
-			; ; r (eoir0_v)
-			; memory
-		}
-	} else {
-		uart.puts(c'[gic] SGI NOT visible in either group\n')
-	}
+// Poll ICC_IAR1 (acknowledge interrupt) - for polled mode
+pub fn poll_iar1() u32 {
+	return read_icc_iar1()
 }
 
-fn gic_dispatch(gpr_state voidptr) {
-	intid := read_icc_iar1()
-
-	uart.puts(c'[gic] IRQ intid=')
-	gic_put_hex(u64(intid))
-	uart.putc(u8(`\n`))
-
-	if intid >= intid_spurious {
-		return
-	}
-
+// Handle an interrupt in polled mode (bypass exception vector).
+// Used as HVF workaround since QEMU+HVF doesn't inject IRQs to guest.
+pub fn dispatch_polled(intid u32, gpr_state voidptr) {
 	if intid == intid_timer {
-		// Stop virtual timer to clear level-sensitive source before EOI
-		cpu.write_cntv_ctl_el0(0x2)
+		cpu.write_cntv_ctl_el0(0x2) // Mask timer to clear level IRQ
 		write_icc_eoir1(intid)
 
 		if gic_timer_callback != unsafe { nil } {
@@ -314,17 +246,25 @@ fn gic_dispatch(gpr_state voidptr) {
 		return
 	}
 
-	// SGI or other interrupt
-	if intid < 16 {
-		uart.puts(c'[gic] SGI ')
-		gic_put_hex(u64(intid))
-		uart.putc(u8(`\n`))
-		write_icc_eoir1(intid)
+	write_icc_eoir1(intid)
+}
+
+fn gic_dispatch(gpr_state voidptr) {
+	intid := read_icc_iar1()
+
+	if intid >= intid_spurious {
 		return
 	}
 
-	uart.puts(c'[gic] unknown intid=')
-	gic_put_hex(u64(intid))
-	uart.putc(u8(`\n`))
+	if intid == intid_timer {
+		cpu.write_cntv_ctl_el0(0x2) // Mask timer to clear level IRQ
+		write_icc_eoir1(intid)
+
+		if gic_timer_callback != unsafe { nil } {
+			gic_timer_callback(gpr_state)
+		}
+		return
+	}
+
 	write_icc_eoir1(intid)
 }

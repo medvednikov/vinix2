@@ -1,6 +1,9 @@
 // AArch64 exception vector table for Vinix kernel
 // Each vector entry is 128 bytes (0x80), table is 2048 bytes (0x800)
 // 4 groups: Current EL SP0, Current EL SPx, Lower EL AArch64, Lower EL AArch32
+//
+// IMPORTANT: Each 0x80-byte entry contains ONLY a branch to the actual handler.
+// The full handlers (save/restore + call) are placed AFTER the vector table.
 
 .section .text
 
@@ -79,51 +82,61 @@
     eret
 .endm
 
-// Macro for unhandled vectors -- just spin
-.macro UNHANDLED_VECTOR
-    b .
-.endm
-
 // =============================================================================
 // Exception Vector Table
 // Must be aligned to 0x800 (2048 bytes)
+// Each entry is exactly 0x80 bytes -- contains ONLY a branch to the handler.
 // =============================================================================
 
 .global exception_vectors
 .balign 0x800
 exception_vectors:
 
-// ---------------------------------------------------------------------------
-// Current EL with SP_EL0 (not used in kernel, we use SP_ELx)
-// ---------------------------------------------------------------------------
+// --- Current EL with SP_EL0 (not used in kernel, we use SP_ELx) ---
+.balign 0x80    // 0x000: Synchronous
+    b .
+.balign 0x80    // 0x080: IRQ
+    b .
+.balign 0x80    // 0x100: FIQ
+    b .
+.balign 0x80    // 0x180: SError
+    b .
 
-// Synchronous
-.balign 0x80
-curr_el_sp0_sync:
-    UNHANDLED_VECTOR
+// --- Current EL with SP_ELx (kernel exceptions) ---
+.balign 0x80    // 0x200: Synchronous
+    b handle_spx_sync
+.balign 0x80    // 0x280: IRQ
+    b handle_spx_irq
+.balign 0x80    // 0x300: FIQ
+    b handle_spx_fiq
+.balign 0x80    // 0x380: SError
+    b handle_spx_serror
 
-// IRQ
-.balign 0x80
-curr_el_sp0_irq:
-    UNHANDLED_VECTOR
+// --- Lower EL using AArch64 (userspace exceptions) ---
+.balign 0x80    // 0x400: Synchronous
+    b handle_lower64_sync
+.balign 0x80    // 0x480: IRQ
+    b handle_lower64_irq
+.balign 0x80    // 0x500: FIQ
+    b handle_lower64_fiq
+.balign 0x80    // 0x580: SError
+    b handle_lower64_serror
 
-// FIQ
-.balign 0x80
-curr_el_sp0_fiq:
-    UNHANDLED_VECTOR
+// --- Lower EL using AArch32 (not supported) ---
+.balign 0x80    // 0x600: Synchronous
+    b .
+.balign 0x80    // 0x680: IRQ
+    b .
+.balign 0x80    // 0x700: FIQ
+    b .
+.balign 0x80    // 0x780: SError
+    b .
 
-// SError
-.balign 0x80
-curr_el_sp0_serror:
-    UNHANDLED_VECTOR
+// =============================================================================
+// Out-of-line exception handlers (no size constraint)
+// =============================================================================
 
-// ---------------------------------------------------------------------------
-// Current EL with SP_ELx (kernel exceptions)
-// ---------------------------------------------------------------------------
-
-// Synchronous
-.balign 0x80
-curr_el_spx_sync:
+handle_spx_sync:
     SAVE_REGS
     mrs x0, esr_el1        // arg0: ESR
     mrs x1, far_el1        // arg1: FAR
@@ -131,25 +144,19 @@ curr_el_spx_sync:
     bl exception__sync_handler
     RESTORE_REGS
 
-// IRQ
-.balign 0x80
-curr_el_spx_irq:
+handle_spx_irq:
     SAVE_REGS
     mov x0, sp             // arg0: pointer to GPRState on stack
     bl exception__irq_handler
     RESTORE_REGS
 
-// FIQ (Apple AIC uses FIQ for interrupts)
-.balign 0x80
-curr_el_spx_fiq:
+handle_spx_fiq:
     SAVE_REGS
     mov x0, sp             // arg0: pointer to GPRState on stack
     bl exception__irq_handler
     RESTORE_REGS
 
-// SError
-.balign 0x80
-curr_el_spx_serror:
+handle_spx_serror:
     SAVE_REGS
     mrs x0, esr_el1
     mrs x1, far_el1
@@ -157,39 +164,7 @@ curr_el_spx_serror:
     bl exception__sync_handler
     RESTORE_REGS
 
-// ---------------------------------------------------------------------------
-// Lower EL using AArch64 (userspace exceptions)
-// ---------------------------------------------------------------------------
-
-// Synchronous
-.balign 0x80
-lower_el_a64_sync:
-    SAVE_REGS
-    mrs x0, esr_el1        // arg0: ESR
-    mrs x1, far_el1        // arg1: FAR
-    mov x2, sp             // arg2: pointer to GPRState on stack
-    bl exception__sync_handler
-    RESTORE_REGS
-
-// IRQ
-.balign 0x80
-lower_el_a64_irq:
-    SAVE_REGS
-    mov x0, sp
-    bl exception__irq_handler
-    RESTORE_REGS
-
-// FIQ
-.balign 0x80
-lower_el_a64_fiq:
-    SAVE_REGS
-    mov x0, sp
-    bl exception__irq_handler
-    RESTORE_REGS
-
-// SError
-.balign 0x80
-lower_el_a64_serror:
+handle_lower64_sync:
     SAVE_REGS
     mrs x0, esr_el1
     mrs x1, far_el1
@@ -197,28 +172,24 @@ lower_el_a64_serror:
     bl exception__sync_handler
     RESTORE_REGS
 
-// ---------------------------------------------------------------------------
-// Lower EL using AArch32 (not supported)
-// ---------------------------------------------------------------------------
+handle_lower64_irq:
+    SAVE_REGS
+    mov x0, sp
+    bl exception__irq_handler
+    RESTORE_REGS
 
-// Synchronous
-.balign 0x80
-lower_el_a32_sync:
-    UNHANDLED_VECTOR
+handle_lower64_fiq:
+    SAVE_REGS
+    mov x0, sp
+    bl exception__irq_handler
+    RESTORE_REGS
 
-// IRQ
-.balign 0x80
-lower_el_a32_irq:
-    UNHANDLED_VECTOR
-
-// FIQ
-.balign 0x80
-lower_el_a32_fiq:
-    UNHANDLED_VECTOR
-
-// SError
-.balign 0x80
-lower_el_a32_serror:
-    UNHANDLED_VECTOR
+handle_lower64_serror:
+    SAVE_REGS
+    mrs x0, esr_el1
+    mrs x1, far_el1
+    mov x2, sp
+    bl exception__sync_handler
+    RESTORE_REGS
 
 .section .note.GNU-stack,"",%progbits
