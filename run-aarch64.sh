@@ -21,9 +21,11 @@ for arg in "$@"; do
     esac
 done
 
-# ── Build init program ──
-if [ "$NO_BUILD" -eq 0 ]; then
-    echo "==> Building init program..."
+# ── Build init program (fallback if no busybox userland) ──
+INITRAMFS="$INIT_DIR/initramfs.tar"
+if [ "$NO_BUILD" -eq 0 ] && [ ! -f "$INITRAMFS" ]; then
+    echo "==> Building minimal init program..."
+    echo "    (Run ./build-userland-aarch64.sh for full busybox userland)"
     mkdir -p "$INIT_DIR"
     clang -target aarch64-linux-none -nostdlib -ffreestanding -O2 -c \
         -o /tmp/vinix-init.o "$INIT_DIR/init.c"
@@ -87,14 +89,18 @@ if [ ! -f "$BOOT_DISK" ]; then
 fi
 
 # ── Build initramfs with /sbin/init ──
-if [ -f "$INIT_DIR/init" ]; then
-    echo "==> Creating initramfs with /sbin/init..."
+if [ -f "$INITRAMFS" ]; then
+    # Use pre-built initramfs from build-userland-aarch64.sh (busybox)
+    echo "==> Using busybox initramfs..."
+    mcopy -o -i "$BOOT_DISK" "$INITRAMFS" ::/boot/initramfs.tar
+elif [ -f "$INIT_DIR/init" ]; then
+    # Fallback: minimal init only
+    echo "==> Creating minimal initramfs with /sbin/init..."
     INITRAMFS_STAGING="/tmp/vinix-initramfs-staging"
     rm -rf "$INITRAMFS_STAGING"
     mkdir -p "$INITRAMFS_STAGING/sbin"
     cp "$INIT_DIR/init" "$INITRAMFS_STAGING/sbin/init"
     chmod +x "$INITRAMFS_STAGING/sbin/init"
-    # Create a POSIX ustar tar (no pax headers, no extended attributes)
     COPYFILE_DISABLE=1 tar --format=ustar -cf /tmp/vinix-initramfs.tar -C "$INITRAMFS_STAGING" .
     mcopy -o -i "$BOOT_DISK" /tmp/vinix-initramfs.tar ::/boot/initramfs.tar
     rm -rf "$INITRAMFS_STAGING"

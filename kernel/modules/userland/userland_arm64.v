@@ -9,7 +9,6 @@ import file
 import proc
 import aarch64.cpu.local as cpulocal
 import aarch64.cpu
-import aarch64.uart
 import katomic
 import event
 import event.eventstruct
@@ -134,54 +133,22 @@ pub mut:
 }
 
 pub fn syscall_getpid(_ voidptr) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: getpid()\n', process.name.str)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	mut t := unsafe { proc.current_thread() }
 
 	return u64(t.process.pid), 0
 }
 
 pub fn syscall_getppid(_ voidptr) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: getppid()\n', process.name.str)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	mut t := unsafe { proc.current_thread() }
 
 	return u64(t.process.ppid), 0
 }
 
 pub fn syscall_getgroups(_ voidptr, size int, list &u32) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: getgroups(%d, 0x%llx)\n', process.name.str, size, voidptr(list))
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	return 0, 0
 }
 
 pub fn syscall_sigentry(_ voidptr, sigentry u64) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: sigentry(0x%llx)\n', process.name.str, sigentry)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	mut t := proc.current_thread()
 
 	t.sigentry = sigentry
@@ -204,15 +171,6 @@ pub fn syscall_sigreturn(_ voidptr, context &cpulocal.GPRState, old_mask u64) {
 }
 
 pub fn syscall_sigaction(_ voidptr, signum int, act &proc.SigAction, oldact &proc.SigAction) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: sigaction(%d, 0x%llx, 0x%llx)\n', process.name.str, signum,
-		voidptr(act), voidptr(oldact))
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	if signum < 0 || signum > 34 || signum == sigkill || signum == sigstop {
 		return errno.err, errno.einval
 	}
@@ -233,15 +191,6 @@ pub fn syscall_sigaction(_ voidptr, signum int, act &proc.SigAction, oldact &pro
 }
 
 pub fn syscall_sigprocmask(_ voidptr, how int, set &u64, oldset &u64) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: sigprocmask(%d, 0x%llx, 0x%llx)\n', process.name.str, how,
-		voidptr(set), voidptr(oldset))
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	mut t := proc.current_thread()
 
 	if oldset != unsafe { nil } {
@@ -345,14 +294,6 @@ pub fn sendsig(_thread &proc.Thread, signal u8) {
 }
 
 pub fn syscall_kill(_ voidptr, pid int, signal int) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: kill(%d, %d)\n', process.name.str, pid, signal)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	if signal > 0 {
 		sendsig(processes[pid].threads[0], u8(signal))
 	} else {
@@ -363,14 +304,6 @@ pub fn syscall_kill(_ voidptr, pid int, signal int) (u64, u64) {
 }
 
 pub fn syscall_execve(_ voidptr, _path charptr, _argv &charptr, _envp &charptr) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: execve(%s, [omit], [omit])\n', process.name.str, _path)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	path := unsafe { cstring_to_vstring(_path) }
 	mut argv := []string{}
 	for i := 0; true; i++ {
@@ -400,12 +333,6 @@ pub fn syscall_execve(_ voidptr, _path charptr, _argv &charptr, _envp &charptr) 
 pub fn syscall_waitpid(_ voidptr, pid int, _status &int, options int) (u64, u64) {
 	mut current_thread := proc.current_thread()
 	mut current_process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: waitpid(%d, 0x%llx, %d)\n', current_process.name.str, pid,
-		_status, options)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', current_process.name.str)
-	}
 
 	mut status := unsafe { _status }
 
@@ -460,11 +387,6 @@ pub fn syscall_exit(_ voidptr, status int) {
 	mut current_thread := proc.current_thread()
 	mut current_process := current_thread.process
 
-	C.printf(c'\n\e[32m%s\e[m: exit(%d)\n', current_process.name.str, status)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', current_process.name.str)
-	}
-
 	mut old_pagemap := current_process.pagemap
 
 	kernel_pagemap.switch_to()
@@ -495,14 +417,6 @@ pub fn syscall_exit(_ voidptr, status int) {
 }
 
 pub fn syscall_fork(gpr_state &cpulocal.GPRState) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: fork()\n', process.name.str)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	old_thread := proc.current_thread()
 	mut old_process := old_thread.process
 

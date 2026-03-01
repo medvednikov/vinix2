@@ -285,6 +285,22 @@ pub fn mmap(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot int, flags
 		resource_.refcount++
 	}
 
+	// Pre-fault all pages immediately to avoid demand-paging page faults.
+	// On QEMU+HVF, LDP/STP instructions on unmapped pages cause data aborts
+	// without ISV bit set, which crashes HVF.
+	for i := u64(0); i < length; i += page_size {
+		mut page := unsafe { nil }
+		if flags & map_anonymous != 0 {
+			page = memory.pmm_alloc(1)
+		} else if voidptr(resource_) != unsafe { nil } {
+			file_page := u64((offset + i64(i)) / i64(page_size))
+			page = resource_.mmap(file_page, flags)
+		}
+		if page != unsafe { nil } {
+			map_page_in_range(range_global, base + i, u64(page), prot) or {}
+		}
+	}
+
 	return voidptr(base)
 }
 
@@ -306,12 +322,6 @@ pub fn syscall_mprotect(_ voidptr, addr voidptr, length u64, prot int) (u64, u64
 	mut current_thread := proc.current_thread()
 	mut process := current_thread.process
 
-	C.printf(c'\n\e[32m%s\e[m: mprotect(0x%llx, 0x%llx, 0x%x)\n', process.name.str, addr,
-		length, prot)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	mprotect(mut process.pagemap, addr, length, prot) or { return errno.err, errno.get() }
 
 	return 0, 0
@@ -328,7 +338,7 @@ pub fn mprotect(mut pagemap memory.Pagemap, addr voidptr, len u64, prot int) ? {
 
 pub fn mprotect_unlocked(mut pagemap memory.Pagemap, addr voidptr, _length u64, prot int) ? {
 	if _length == 0 {
-		C.printf(c'munmap: length is 0\n')
+		C.printf(c'mprotect: length is 0\n')
 		errno.set(errno.einval)
 		return none
 	}

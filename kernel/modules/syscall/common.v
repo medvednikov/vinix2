@@ -7,6 +7,5 @@ import userland
 @[markused]
 fn leave(context &cpulocal.GPRState) {
 	cpu.interrupt_toggle(false)
-
 	userland.dispatch_a_signal(context)
 }

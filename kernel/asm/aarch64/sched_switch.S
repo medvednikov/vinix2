@@ -64,3 +64,59 @@ sched_switch_context:
 
     isb
     eret
+
+// yield_dispatch(handler_fn_ptr)
+// Saves the current kernel context into a GPRState on the stack, then calls
+// the scheduler timer handler (x0 = handler fn ptr).
+//
+// If the scheduler switches to another thread (via sched_switch_context -> eret),
+// this function "pauses". When the thread is later rescheduled, sched_switch_context
+// is called with the saved GPRState (pstate=EL1h), which erets back to EL1h at
+// the saved LR, effectively making this function return normally.
+//
+// If the scheduler has no thread to switch to, the handler returns and this
+// function cleans up and returns normally.
+.global yield_dispatch
+yield_dispatch:
+    // x0 = scheduler_timer_handler function pointer
+
+    // Save all GPRs into a GPRState frame on the stack
+    sub sp, sp, #288
+    stp x0, x1, [sp, #0]
+    stp x2, x3, [sp, #16]
+    stp x4, x5, [sp, #32]
+    stp x6, x7, [sp, #48]
+    stp x8, x9, [sp, #64]
+    stp x10, x11, [sp, #80]
+    stp x12, x13, [sp, #96]
+    stp x14, x15, [sp, #112]
+    stp x16, x17, [sp, #128]
+    stp x18, x19, [sp, #144]
+    stp x20, x21, [sp, #160]
+    stp x22, x23, [sp, #176]
+    stp x24, x25, [sp, #192]
+    stp x26, x27, [sp, #208]
+    stp x28, x29, [sp, #224]
+    str x30, [sp, #240]
+
+    // SP = original SP (before sub)
+    add x2, sp, #288
+    str x2, [sp, #248]
+
+    // PC = LR (return address -> resumes at caller after eret)
+    str x30, [sp, #256]
+
+    // pstate = EL1h (0x5) -- tells sched_switch_context this is kernel context
+    mov x2, #0x5
+    str x2, [sp, #264]
+
+    // Call handler(gpr_state_ptr): x0 = GPRState*, handler = saved x0
+    mov x1, x0          // x1 = handler fn ptr
+    mov x0, sp          // x0 = GPRState pointer
+    blr x1
+
+    // Handler returned (no context switch happened). Clean up.
+    // Restore x30 (LR) from saved GPRState — blr clobbered it.
+    ldr x30, [sp, #240]
+    add sp, sp, #288
+    ret

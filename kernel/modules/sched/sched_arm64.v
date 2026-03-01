@@ -5,6 +5,7 @@ import aarch64.cpu
 import aarch64.cpu.local as cpulocal
 import aarch64.gic
 import aarch64.timer
+import aarch64.uart
 import katomic
 import proc
 import memory
@@ -89,8 +90,14 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 	if unsafe { current_thread != 0 } {
 		current_thread.yield_await.release()
 
-		if unsafe { next_thread == nil } && current_thread.is_in_queue {
-			timer.oneshot(current_thread.timeslice)
+		if unsafe { next_thread == nil } {
+			// No thread to switch to. If the current thread is still in
+			// the run queue, re-arm the timer for its next timeslice.
+			// Either way, return without modifying thread state — the
+			// caller (yield_dispatch or interrupt) continues running.
+			if current_thread.is_in_queue {
+				timer.oneshot(current_thread.timeslice)
+			}
 			return
 		}
 		if unsafe { _gpr_state != nil } {
@@ -106,12 +113,12 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 	}
 
 	if unsafe { next_thread == nil } {
+		// Called from the idle loop (await): no current thread, no next
+		// thread. Go idle and return to await()'s polling loop.
 		cpu.write_tpidr_el1(cpu_local.cpu_number)
 		proc.set_current_thread(cpu_local.cpu_number, unsafe { nil })
 		katomic.store(mut &cpu_local.is_idle, true)
 		kernel_pagemap.switch_to()
-		// Return to the caller's await() loop instead of recursing.
-		// The outer await() will re-arm the timer and call us again.
 		return
 	}
 
@@ -217,25 +224,33 @@ pub fn yield(save_ctx bool) {
 		return
 	}
 
-	// Blocking yield: cooperatively poll I/O and wait for re-enqueue.
-	// HVF workaround: IRQ delivery to guest is broken, can't use
-	// IRQ-triggered context switch. Instead, poll timer and UART
-	// directly. When an event fires (e.g. UART input triggers
-	// console_event), event.trigger() calls enqueue_thread() which
-	// sets is_in_queue=true. We check that flag to break out.
+	// Blocking yield: HVF workaround.
+	// IRQ delivery to guest is broken, so we can't rely on preemptive context
+	// switching. Instead, poll the timer and when it fires, dispatch the
+	// scheduler via yield_dispatch(). This saves our kernel context into a
+	// GPRState on the stack and switches to any runnable thread. When this
+	// thread is later re-enqueued and re-scheduled, sched_switch_context
+	// restores our kernel context and we resume here.
 	freq := cpu.read_cntfrq_el0()
 	ticks := freq / 20 // 50ms ticks
 	cpu.write_cntv_tval_el0(ticks)
 	cpu.write_cntv_ctl_el0(1)
 
 	for {
-		// Process timer ticks for time bookkeeping
+		// Process timer ticks — dispatch scheduler to run other threads
 		vctl := cpu.read_cntv_ctl_el0()
 		if vctl & 0x4 != 0 {
 			cpu.write_cntv_ctl_el0(0x2) // Mask timer
-			time.timer_handler() // Tick clocks
+
+			// Dispatch scheduler: saves kernel context, switches to next
+			// runnable thread. Returns when we're re-scheduled OR if no
+			// thread to switch to. Note: scheduler_timer_handler calls
+			// timer.stop() internally, so we must re-arm AFTER it returns.
+			C.yield_dispatch(voidptr(scheduler_timer_handler))
+
+			// Re-arm timer for next polling tick
 			cpu.write_cntv_tval_el0(ticks)
-			cpu.write_cntv_ctl_el0(1) // Re-arm
+			cpu.write_cntv_ctl_el0(1)
 		}
 
 		// Poll UART for console input
@@ -414,6 +429,15 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 				stack = &stack[-1]
 			}
 
+			// Write 16 bytes of "random" data for AT_RANDOM
+			// (musl uses this for stack canary)
+			stack = &u64(u64(stack) - 16)
+			random_kernel_addr := u64(stack)
+			*&u64(random_kernel_addr) = 0xdeadbeef12345678
+			*&u64(random_kernel_addr + 8) = 0xabcdef0987654321
+			random_vma := stack_vma - (u64(stack_top) - random_kernel_addr)
+
+			// Auxiliary vector (NULL-terminated)
 			stack[-1] = 0
 			stack = &stack[-1]
 			stack[-1] = 0
@@ -421,6 +445,24 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 
 			stack = &stack[-2]
 			stack[0] = elf.at_secure
+			stack[1] = 0
+			stack = &stack[-2]
+			stack[0] = elf.at_random
+			stack[1] = random_vma
+			stack = &stack[-2]
+			stack[0] = elf.at_pagesz
+			stack[1] = page_size
+			stack = &stack[-2]
+			stack[0] = elf.at_uid
+			stack[1] = 0
+			stack = &stack[-2]
+			stack[0] = elf.at_euid
+			stack[1] = 0
+			stack = &stack[-2]
+			stack[0] = elf.at_gid
+			stack[1] = 0
+			stack = &stack[-2]
+			stack[0] = elf.at_egid
 			stack[1] = 0
 			stack = &stack[-2]
 			stack[0] = elf.at_entry

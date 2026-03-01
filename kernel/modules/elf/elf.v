@@ -19,7 +19,13 @@ pub const at_entry = 9
 pub const at_phdr = 3
 pub const at_phent = 4
 pub const at_phnum = 5
+pub const at_pagesz = 6
+pub const at_uid = 11
+pub const at_euid = 12
+pub const at_gid = 13
+pub const at_egid = 14
 pub const at_secure = 23
+pub const at_random = 25
 
 pub const pt_load = 0x00000001
 pub const pt_interp = 0x00000003

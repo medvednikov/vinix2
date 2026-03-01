@@ -50,6 +50,13 @@ void klock__Lock_release(void *);
 extern char printf_lock;
 
 int printf(const char *restrict fmt, ...) {
+#ifdef PROD
+    // In PROD builds, _putchar is a no-op, so skip formatting entirely.
+    // This avoids acquiring printf_lock which can deadlock when called
+    // from syscall handlers with interrupts disabled.
+    (void)fmt;
+    return 0;
+#else
     va_list l;
     va_start(l, fmt);
     klock__Lock_acquire(&printf_lock);
@@ -57,7 +64,9 @@ int printf(const char *restrict fmt, ...) {
     klock__Lock_release(&printf_lock);
     va_end(l);
     return ret;
+#endif
 }
+
 
 int printf_panic(const char *restrict fmt, ...) {
     va_list l;

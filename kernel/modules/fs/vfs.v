@@ -687,22 +687,15 @@ pub fn syscall_ioctl(_ voidptr, fdnum int, request u64, argp voidptr) (u64, u64)
 }
 
 pub fn syscall_getcwd(_ voidptr, buf charptr, len u64) (u64, u64) {
-	mut current_thread := proc.current_thread()
-	mut process := current_thread.process
-
-	C.printf(c'\n\e[32m%s\e[m: getcwd(0x%llx, %llu)\n', process.name.str, buf, len)
-	defer {
-		C.printf(c'\e[32m%s\e[m: returning\n', process.name.str)
-	}
-
 	cwd := pathname(proc.current_thread().process.current_directory)
 
-	if cwd.len >= len {
+	bytes_needed := u64(cwd.len + 1) // include null terminator
+	if bytes_needed > len {
 		return errno.err, errno.erange
 	}
 
 	C.strcpy(buf, cwd.str)
-	return 0, 0
+	return bytes_needed, 0
 }
 
 pub fn syscall_faccessat(_ voidptr, dirfd int, _path charptr, mode u32, flags int) (u64, u64) {

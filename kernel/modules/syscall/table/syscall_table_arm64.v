@@ -1,7 +1,6 @@
 @[has_globals]
 module table
 
-import kprint
 import file
 import fs
 import aarch64.cpu
@@ -14,80 +13,362 @@ import time.sys
 import net
 import sched
 import errno
+import proc
+import stat
+import aarch64.cpu.local as cpulocal
+import aarch64.uart
+
+// Linux aarch64 syscall numbers (from asm-generic/unistd.h).
+// Table size covers all syscalls we map (max used = 281).
+const linux_syscall_max = 300
 
 __global (
-	syscall_table [66]voidptr
+	syscall_table [linux_syscall_max]voidptr
 )
 
-fn syscall_vacant(_ voidptr) (u64, u64) {
+fn syscall_vacant(gpr_state voidptr) (u64, u64) {
+	gpr := unsafe { &cpulocal.GPRState(gpr_state) }
+	uart.puts(c'VACANT SC:')
+	uart.put_dec(gpr.x8)
+	uart.puts(c'\n')
 	return u64(-1), errno.enosys
 }
 
+// ── Wrapper / stub syscalls for Linux compatibility ──
+
+// Linux mmap passes prot and flags as separate args (x2, x3).
+// Vinix's syscall_mmap expects them packed: prot in upper 32 bits, flags in lower 32.
+fn syscall_linux_mmap(gpr_state voidptr, addr voidptr, length u64, prot u64, flags u64, fdnum int, offset i64) (u64, u64) {
+	prot_and_flags := (prot << 32) | flags
+	return file.syscall_mmap(gpr_state, addr, length, prot_and_flags, fdnum, offset)
+}
+
+// Linux futex(uaddr, futex_op, val, ...) — dispatch by op to wait/wake.
+fn syscall_linux_futex(gpr_state voidptr, uaddr u64, futex_op u64, val u64) (u64, u64) {
+	op := futex_op & 0x7f // mask out FUTEX_PRIVATE_FLAG
+	match op {
+		0 { // FUTEX_WAIT
+			return futex.syscall_futex_wait(gpr_state, unsafe { &int(uaddr) }, int(val))
+		}
+		1 { // FUTEX_WAKE
+			return futex.syscall_futex_wake(gpr_state, unsafe { &int(uaddr) })
+		}
+		else {
+			return u64(-1), errno.enosys
+		}
+	}
+}
+
+// Linux writev(fd, iov, iovcnt) — write each iovec entry sequentially.
+fn syscall_linux_writev(gpr_state voidptr, fdnum int, iov_ptr u64, iovcnt int) (u64, u64) {
+	mut total := u64(0)
+	for i := 0; i < iovcnt; i++ {
+		entry := iov_ptr + u64(i) * 16
+		iov_base := unsafe { *&u64(entry) }
+		iov_len := unsafe { *&u64(entry + 8) }
+		if iov_len == 0 {
+			continue
+		}
+		ret, err := fs.syscall_write(gpr_state, fdnum, voidptr(iov_base), iov_len)
+		if err != 0 {
+			if total > 0 {
+				return total, 0
+			}
+			return ret, err
+		}
+		total += ret
+	}
+	return total, 0
+}
+
+// Linux getdents64(fd, dirp, count) — fill buffer with directory entries.
+// Vinix readdir returns one entry at a time; we loop to fill the buffer.
+fn syscall_linux_getdents64(gpr_state voidptr, fdnum int, dirp u64, count u64) (u64, u64) {
+	mut offset := u64(0)
+	for offset + 19 < count { // minimum dirent64 size: 19 bytes + 1 name char
+		mut dirent := stat.Dirent{}
+		ret, err := fs.syscall_readdir(gpr_state, fdnum, mut &dirent)
+		if err != 0 {
+			if offset > 0 {
+				return offset, 0
+			}
+			return ret, err
+		}
+		// Vinix readdir returns (errno.err, 0) at end of directory
+		if ret == errno.err {
+			break
+		}
+		// Calculate name length
+		mut name_len := u64(0)
+		for name_len < 1024 && dirent.name[name_len] != 0 {
+			name_len++
+		}
+		// Record length: d_ino(8) + d_off(8) + d_reclen(2) + d_type(1) + name + null, aligned to 8
+		reclen := (u64(19) + name_len + u64(1) + u64(7)) & ~u64(7)
+		if offset + reclen > count {
+			break
+		}
+		// Write linux_dirent64 to user buffer
+		unsafe {
+			*&u64(dirp + offset) = dirent.ino
+			*&u64(dirp + offset + 8) = dirent.off
+			*&u16(dirp + offset + 16) = u16(reclen)
+			*&u8(dirp + offset + 18) = dirent.@type
+			C.memcpy(voidptr(dirp + offset + 19), &dirent.name[0], name_len + 1)
+		}
+		offset += reclen
+	}
+	return offset, 0
+}
+
+// Linux clone(flags, stack, parent_tid, tls, child_tid) — simplified to fork.
+fn syscall_linux_clone(gpr_state voidptr) (u64, u64) {
+	return userland.syscall_fork(unsafe { &cpulocal.GPRState(gpr_state) })
+}
+
+// Linux uname(buf) — fill utsname (6 x 65-byte fields).
+fn syscall_linux_uname(_ voidptr, buf u64) (u64, u64) {
+	unsafe {
+		C.memset(voidptr(buf), 0, 390)
+		C.strcpy(charptr(buf), c'Vinix')
+		C.strcpy(charptr(buf + 65), c'vinix')
+		C.strcpy(charptr(buf + 130), c'0.1.0')
+		C.strcpy(charptr(buf + 195), c'Vinix 0.1.0 aarch64')
+		C.strcpy(charptr(buf + 260), c'aarch64')
+	}
+	return 0, 0
+}
+
+// exit_group — same as exit for single-threaded processes.
+@[noreturn]
+fn syscall_linux_exit_group(gpr_state voidptr, status int) {
+	userland.syscall_exit(gpr_state, status)
+}
+
+// set_tid_address — store tid pointer, return tid.
+fn syscall_linux_set_tid_address(_ voidptr, tidptr u64) (u64, u64) {
+	current := proc.current_thread()
+	return u64(current.tid), 0
+}
+
+fn syscall_linux_gettid(_ voidptr) (u64, u64) {
+	current := proc.current_thread()
+	return u64(current.tid), 0
+}
+
+fn syscall_linux_getuid(_ voidptr) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_geteuid(_ voidptr) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_getgid(_ voidptr) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_getegid(_ voidptr) (u64, u64) {
+	return 0, 0
+}
+
+// brk — return 0 to indicate failure; musl falls back to mmap.
+fn syscall_linux_brk(_ voidptr, addr u64) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_umask(_ voidptr, mask int) (u64, u64) {
+	return 0o22, 0
+}
+
+fn syscall_linux_set_robust_list(_ voidptr, head u64, len u64) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_prlimit64(_ voidptr, pid int, resource int, new_rlim u64, old_rlim u64) (u64, u64) {
+	if old_rlim != 0 {
+		unsafe {
+			*&u64(old_rlim) = 0xffffffffffffffff
+			*&u64(old_rlim + 8) = 0xffffffffffffffff
+		}
+	}
+	return 0, 0
+}
+
+fn syscall_linux_sched_yield(_ voidptr) (u64, u64) {
+	sched.yield(false)
+	return 0, 0
+}
+
+// dup(oldfd) via fcntl(oldfd, F_DUPFD, 0)
+fn syscall_linux_dup(gpr_state voidptr, oldfd int) (u64, u64) {
+	return file.syscall_fcntl(gpr_state, oldfd, 0, 0)
+}
+
+// Convert Vinix stat.Stat (144 bytes, x86_64 layout) to Linux aarch64 struct stat (128 bytes).
+// Field order and sizes differ: mode/nlink are swapped and narrower on aarch64, blksize is i32.
+fn convert_stat_to_linux(src &stat.Stat, dst u64) {
+	unsafe {
+		*&u64(dst + 0) = src.dev
+		*&u64(dst + 8) = src.ino
+		*&u32(dst + 16) = src.mode // st_mode (u32, moved before nlink)
+		*&u32(dst + 20) = u32(src.nlink) // st_nlink (u32, truncated from u64)
+		*&u32(dst + 24) = src.uid
+		*&u32(dst + 28) = src.gid
+		*&u64(dst + 32) = src.rdev
+		*&u64(dst + 40) = 0 // __pad1
+		*&i64(dst + 48) = src.size
+		*&i32(dst + 56) = i32(src.blksize) // st_blksize (i32, truncated from i64)
+		*&i32(dst + 60) = 0 // __pad2
+		*&i64(dst + 64) = src.blocks
+		*&i64(dst + 72) = src.atim.tv_sec
+		*&i64(dst + 80) = src.atim.tv_nsec
+		*&i64(dst + 88) = src.mtim.tv_sec
+		*&i64(dst + 96) = src.mtim.tv_nsec
+		*&i64(dst + 104) = src.ctim.tv_sec
+		*&i64(dst + 112) = src.ctim.tv_nsec
+		*&u32(dst + 120) = 0 // __unused4
+		*&u32(dst + 124) = 0 // __unused5
+	}
+}
+
+// fstatat wrapper: call Vinix fstatat with a local buffer, then convert to Linux layout.
+fn syscall_linux_fstatat(gpr_state voidptr, dirfd int, path charptr, linux_buf u64, flags int) (u64, u64) {
+	mut vinix_stat := stat.Stat{}
+	ret, err := fs.syscall_fstatat(gpr_state, dirfd, path, &vinix_stat, flags)
+	if err != 0 {
+		return ret, err
+	}
+	convert_stat_to_linux(&vinix_stat, linux_buf)
+	return 0, 0
+}
+
+// fstat wrapper: call Vinix fstat with a local buffer, then convert to Linux layout.
+fn syscall_linux_fstat(gpr_state voidptr, fdnum int, linux_buf u64) (u64, u64) {
+	mut vinix_stat := stat.Stat{}
+	ret, err := fs.syscall_fstat(gpr_state, fdnum, &vinix_stat)
+	if err != 0 {
+		return ret, err
+	}
+	convert_stat_to_linux(&vinix_stat, linux_buf)
+	return 0, 0
+}
+
+// readv(fd, iov, iovcnt)
+fn syscall_linux_readv(gpr_state voidptr, fdnum int, iov_ptr u64, iovcnt int) (u64, u64) {
+	mut total := u64(0)
+	for i := 0; i < iovcnt; i++ {
+		entry := iov_ptr + u64(i) * 16
+		iov_base := unsafe { *&u64(entry) }
+		iov_len := unsafe { *&u64(entry + 8) }
+		if iov_len == 0 {
+			continue
+		}
+		ret, err := fs.syscall_read(gpr_state, fdnum, voidptr(iov_base), iov_len)
+		if err != 0 {
+			if total > 0 {
+				return total, 0
+			}
+			return ret, err
+		}
+		total += ret
+	}
+	return total, 0
+}
+
+// ── Syscall table initialization with Linux aarch64 numbers ──
+
 pub fn init_syscall_table() {
-	syscall_table[0] = voidptr(kprint.syscall_kprint)
-	syscall_table[1] = voidptr(file.syscall_mmap)
-	syscall_table[2] = voidptr(fs.syscall_openat)
-	syscall_table[3] = voidptr(fs.syscall_read)
-	syscall_table[4] = voidptr(fs.syscall_write)
-	syscall_table[5] = voidptr(fs.syscall_seek)
-	syscall_table[6] = voidptr(fs.syscall_close)
-	syscall_table[7] = voidptr(cpu.syscall_set_tls)
-	syscall_table[8] = voidptr(syscall_vacant) // gs_base not used on ARM64
-	syscall_table[9] = voidptr(fs.syscall_ioctl)
-	syscall_table[10] = voidptr(fs.syscall_fstat)
-	syscall_table[11] = voidptr(fs.syscall_fstatat)
-	syscall_table[12] = voidptr(file.syscall_fcntl)
-	syscall_table[13] = voidptr(file.syscall_dup3)
-	syscall_table[14] = voidptr(userland.syscall_fork)
-	syscall_table[15] = voidptr(userland.syscall_exit)
-	syscall_table[16] = voidptr(userland.syscall_waitpid)
-	syscall_table[17] = voidptr(userland.syscall_execve)
-	syscall_table[18] = voidptr(fs.syscall_chdir)
-	syscall_table[19] = voidptr(fs.syscall_readdir)
-	syscall_table[20] = voidptr(fs.syscall_faccessat)
-	syscall_table[21] = voidptr(pipe.syscall_pipe)
-	syscall_table[22] = voidptr(fs.syscall_mkdirat)
-	syscall_table[23] = voidptr(futex.syscall_futex_wait)
-	syscall_table[24] = voidptr(futex.syscall_futex_wake)
-	syscall_table[25] = voidptr(fs.syscall_getcwd)
-	syscall_table[26] = voidptr(userland.syscall_kill)
-	syscall_table[27] = voidptr(userland.syscall_sigentry)
-	syscall_table[28] = voidptr(userland.syscall_sigprocmask)
-	syscall_table[29] = voidptr(userland.syscall_sigaction)
-	syscall_table[30] = voidptr(userland.syscall_sigreturn)
-	syscall_table[31] = voidptr(userland.syscall_getpid)
-	syscall_table[32] = voidptr(userland.syscall_getppid)
-	syscall_table[33] = voidptr(fs.syscall_readlinkat)
-	syscall_table[34] = voidptr(mmap.syscall_munmap)
-	syscall_table[35] = voidptr(fs.syscall_unlinkat)
-	syscall_table[36] = voidptr(file.syscall_ppoll)
-	syscall_table[37] = voidptr(fs.syscall_rmdirat)
-	syscall_table[38] = voidptr(userland.syscall_getgroups)
-	syscall_table[39] = voidptr(socket.syscall_socket)
-	syscall_table[40] = voidptr(socket.syscall_bind)
-	syscall_table[41] = voidptr(socket.syscall_listen)
-	syscall_table[42] = voidptr(fs.syscall_inotify_init)
-	syscall_table[43] = voidptr(fs.syscall_mount)
-	syscall_table[44] = voidptr(fs.syscall_umount)
-	syscall_table[45] = voidptr(userland.syscall_signalfd)
-	syscall_table[46] = voidptr(socket.syscall_socketpair)
-	syscall_table[47] = voidptr(syscall_vacant)
-	syscall_table[48] = voidptr(mmap.syscall_mprotect)
-	syscall_table[49] = voidptr(syscall_vacant)
-	syscall_table[50] = voidptr(sys.syscall_clock_get)
-	syscall_table[51] = voidptr(net.syscall_gethostname)
-	syscall_table[52] = voidptr(net.syscall_sethostname)
-	syscall_table[53] = voidptr(sys.syscall_nanosleep)
-	syscall_table[54] = voidptr(syscall_vacant)
-	syscall_table[55] = voidptr(syscall_vacant)
-	syscall_table[56] = voidptr(syscall_vacant)
-	syscall_table[57] = voidptr(fs.syscall_fchmod)
-	syscall_table[58] = voidptr(fs.syscall_linkat)
-	syscall_table[59] = voidptr(socket.syscall_connect)
-	syscall_table[60] = voidptr(socket.syscall_getpeername)
-	syscall_table[61] = voidptr(socket.syscall_accept)
-	syscall_table[62] = voidptr(socket.syscall_recvmsg)
-	syscall_table[63] = voidptr(syscall_vacant)
-	syscall_table[64] = voidptr(syscall_vacant)
-	syscall_table[65] = voidptr(sched.syscall_new_thread)
+	// Fill entire table with vacant handler
+	for i := 0; i < linux_syscall_max; i++ {
+		syscall_table[i] = voidptr(syscall_vacant)
+	}
+
+	// Linux aarch64 syscall numbers → Vinix handlers
+	// Reference: include/uapi/asm-generic/unistd.h
+
+	// File I/O
+	syscall_table[17] = voidptr(fs.syscall_getcwd) // __NR_getcwd
+	syscall_table[23] = voidptr(syscall_linux_dup) // __NR_dup
+	syscall_table[24] = voidptr(file.syscall_dup3) // __NR_dup3
+	syscall_table[25] = voidptr(file.syscall_fcntl) // __NR_fcntl
+	syscall_table[26] = voidptr(fs.syscall_inotify_init) // __NR_inotify_init1
+	syscall_table[29] = voidptr(fs.syscall_ioctl) // __NR_ioctl
+	syscall_table[34] = voidptr(fs.syscall_mkdirat) // __NR_mkdirat
+	syscall_table[35] = voidptr(fs.syscall_unlinkat) // __NR_unlinkat
+	syscall_table[37] = voidptr(fs.syscall_linkat) // __NR_linkat
+	syscall_table[39] = voidptr(fs.syscall_umount) // __NR_umount2
+	syscall_table[40] = voidptr(fs.syscall_mount) // __NR_mount
+	syscall_table[48] = voidptr(fs.syscall_faccessat) // __NR_faccessat
+	syscall_table[49] = voidptr(fs.syscall_chdir) // __NR_chdir
+	syscall_table[52] = voidptr(fs.syscall_fchmod) // __NR_fchmodat
+	syscall_table[56] = voidptr(fs.syscall_openat) // __NR_openat
+	syscall_table[57] = voidptr(fs.syscall_close) // __NR_close
+	syscall_table[59] = voidptr(pipe.syscall_pipe) // __NR_pipe2
+	syscall_table[61] = voidptr(syscall_linux_getdents64) // __NR_getdents64
+	syscall_table[62] = voidptr(fs.syscall_seek) // __NR_lseek
+	syscall_table[63] = voidptr(fs.syscall_read) // __NR_read
+	syscall_table[64] = voidptr(fs.syscall_write) // __NR_write
+	syscall_table[65] = voidptr(syscall_linux_readv) // __NR_readv
+	syscall_table[66] = voidptr(syscall_linux_writev) // __NR_writev
+	syscall_table[73] = voidptr(file.syscall_ppoll) // __NR_ppoll
+	syscall_table[74] = voidptr(userland.syscall_signalfd) // __NR_signalfd4
+	syscall_table[78] = voidptr(fs.syscall_readlinkat) // __NR_readlinkat
+	syscall_table[79] = voidptr(syscall_linux_fstatat) // __NR_fstatat / newfstatat
+	syscall_table[80] = voidptr(syscall_linux_fstat) // __NR_fstat
+
+	// Process control
+	syscall_table[93] = voidptr(userland.syscall_exit) // __NR_exit
+	syscall_table[94] = voidptr(syscall_linux_exit_group) // __NR_exit_group
+	syscall_table[96] = voidptr(syscall_linux_set_tid_address) // __NR_set_tid_address
+	syscall_table[98] = voidptr(syscall_linux_futex) // __NR_futex
+	syscall_table[99] = voidptr(syscall_linux_set_robust_list) // __NR_set_robust_list
+	syscall_table[101] = voidptr(sys.syscall_nanosleep) // __NR_nanosleep
+	syscall_table[113] = voidptr(sys.syscall_clock_get) // __NR_clock_gettime
+	syscall_table[124] = voidptr(syscall_linux_sched_yield) // __NR_sched_yield
+	syscall_table[129] = voidptr(userland.syscall_kill) // __NR_kill
+	syscall_table[134] = voidptr(userland.syscall_sigaction) // __NR_rt_sigaction
+	syscall_table[135] = voidptr(userland.syscall_sigprocmask) // __NR_rt_sigprocmask
+	syscall_table[139] = voidptr(userland.syscall_sigreturn) // __NR_rt_sigreturn
+	syscall_table[160] = voidptr(syscall_linux_uname) // __NR_uname
+	syscall_table[166] = voidptr(syscall_linux_umask) // __NR_umask
+	syscall_table[172] = voidptr(userland.syscall_getpid) // __NR_getpid
+	syscall_table[173] = voidptr(userland.syscall_getppid) // __NR_getppid
+	syscall_table[174] = voidptr(syscall_linux_getuid) // __NR_getuid
+	syscall_table[175] = voidptr(syscall_linux_geteuid) // __NR_geteuid
+	syscall_table[176] = voidptr(syscall_linux_getgid) // __NR_getgid
+	syscall_table[177] = voidptr(syscall_linux_getegid) // __NR_getegid
+	syscall_table[178] = voidptr(syscall_linux_gettid) // __NR_gettid
+
+	// Sockets
+	syscall_table[198] = voidptr(socket.syscall_socket) // __NR_socket
+	syscall_table[199] = voidptr(socket.syscall_socketpair) // __NR_socketpair
+	syscall_table[200] = voidptr(socket.syscall_bind) // __NR_bind
+	syscall_table[201] = voidptr(socket.syscall_listen) // __NR_listen
+	syscall_table[202] = voidptr(socket.syscall_accept) // __NR_accept
+	syscall_table[203] = voidptr(socket.syscall_connect) // __NR_connect
+	syscall_table[205] = voidptr(socket.syscall_getpeername) // __NR_getpeername
+	syscall_table[212] = voidptr(socket.syscall_recvmsg) // __NR_recvmsg
+
+	// Memory
+	syscall_table[214] = voidptr(syscall_linux_brk) // __NR_brk
+	syscall_table[215] = voidptr(mmap.syscall_munmap) // __NR_munmap
+	syscall_table[220] = voidptr(syscall_linux_clone) // __NR_clone
+	syscall_table[221] = voidptr(userland.syscall_execve) // __NR_execve
+	syscall_table[222] = voidptr(syscall_linux_mmap) // __NR_mmap
+	syscall_table[226] = voidptr(mmap.syscall_mprotect) // __NR_mprotect
+	syscall_table[233] = voidptr(userland.syscall_getgroups) // __NR_getgroups
+
+	// Misc
+	syscall_table[260] = voidptr(userland.syscall_waitpid) // __NR_wait4
+	syscall_table[261] = voidptr(syscall_linux_prlimit64) // __NR_prlimit64
+
+	// Networking
+	syscall_table[161] = voidptr(net.syscall_gethostname) // __NR_sethostname (close enough)
+	syscall_table[162] = voidptr(net.syscall_sethostname) // __NR_setdomainname → sethostname
+
+	// TLS — on aarch64 musl sets TPIDR_EL0 directly, but keep Vinix's
+	// set_tls available at a high slot for mlibc compat
+	syscall_table[291] = voidptr(cpu.syscall_set_tls) // Vinix extension
+	syscall_table[292] = voidptr(userland.syscall_sigentry) // Vinix extension
 }

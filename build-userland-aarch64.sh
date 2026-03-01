@@ -1,0 +1,353 @@
+#!/bin/bash
+# Cross-compile musl + busybox for aarch64 Vinix on macOS
+# Produces: build-support/init-aarch64/initramfs.tar
+set -e
+
+SCRIPT_DIR="$(cd "$(dirname "$0")" && pwd)"
+BUILD_DIR="$SCRIPT_DIR/build-aarch64-userland"
+SYSROOT="$BUILD_DIR/sysroot"
+STAGING="$BUILD_DIR/staging"
+INIT_DIR="$SCRIPT_DIR/build-support/init-aarch64"
+
+MUSL_VERSION="1.2.5"
+BUSYBOX_VERSION="1.36.1"
+LINUX_VERSION="6.6.72"
+COMPILER_RT_VERSION="21.1.5"
+
+NPROC=$(sysctl -n hw.ncpu 2>/dev/null || echo 4)
+
+# LLVM tools (from Homebrew)
+LLVM_BIN="/opt/homebrew/opt/llvm/bin"
+if [ ! -x "$LLVM_BIN/llvm-ar" ]; then
+    echo "ERROR: LLVM tools not found at $LLVM_BIN"
+    echo "Install: brew install llvm"
+    exit 1
+fi
+
+TARGET=aarch64-linux-gnu
+CC="clang --target=$TARGET"
+AR="$LLVM_BIN/llvm-ar"
+RANLIB="$LLVM_BIN/llvm-ranlib"
+NM="$LLVM_BIN/llvm-nm"
+STRIP="$LLVM_BIN/llvm-strip"
+OBJCOPY="$LLVM_BIN/llvm-objcopy"
+
+mkdir -p "$BUILD_DIR" "$SYSROOT"
+
+# ── Step 1: Build musl ──
+if [ ! -f "$SYSROOT/lib/libc.a" ]; then
+    echo "==> Building musl $MUSL_VERSION..."
+
+    cd "$BUILD_DIR"
+    if [ ! -d "musl-$MUSL_VERSION" ]; then
+        if [ ! -f "musl-$MUSL_VERSION.tar.gz" ]; then
+            echo "    Downloading musl..."
+            curl -LO "https://musl.libc.org/releases/musl-$MUSL_VERSION.tar.gz"
+        fi
+        tar xf "musl-$MUSL_VERSION.tar.gz"
+    fi
+
+    cd "musl-$MUSL_VERSION"
+    [ -f config.mak ] && make clean 2>/dev/null || true
+
+    CC="$CC" AR="$AR" RANLIB="$RANLIB" \
+        ./configure \
+        --prefix="$SYSROOT" \
+        --target=aarch64 \
+        --disable-shared \
+        CFLAGS="-O2 -fPIC"
+
+    make -j"$NPROC" AR="$AR" RANLIB="$RANLIB"
+    make install
+
+    echo "    musl installed to $SYSROOT"
+else
+    echo "==> musl already built, skipping"
+fi
+
+if [ ! -f "$SYSROOT/lib/libc.a" ]; then
+    echo "ERROR: musl build failed"
+    exit 1
+fi
+
+# ── Step 2: Install Linux kernel headers ──
+if [ ! -f "$SYSROOT/include/linux/types.h" ]; then
+    echo "==> Installing Linux kernel headers..."
+
+    cd "$BUILD_DIR"
+    if [ ! -d "linux-$LINUX_VERSION" ]; then
+        if [ ! -f "linux-$LINUX_VERSION.tar.xz" ]; then
+            echo "    Downloading Linux kernel..."
+            curl -LO "https://cdn.kernel.org/pub/linux/kernel/v6.x/linux-$LINUX_VERSION.tar.xz"
+        fi
+        tar xf "linux-$LINUX_VERSION.tar.xz"
+    fi
+
+    LINUX_SRC="$BUILD_DIR/linux-$LINUX_VERSION"
+
+    # Copy UAPI headers (musl doesn't provide linux/ headers)
+    mkdir -p "$SYSROOT/include/linux" "$SYSROOT/include/asm" "$SYSROOT/include/asm-generic" "$SYSROOT/include/mtd"
+    cp -r "$LINUX_SRC/include/uapi/linux/"* "$SYSROOT/include/linux/"
+    cp -r "$LINUX_SRC/include/uapi/asm-generic/"* "$SYSROOT/include/asm-generic/"
+    cp -r "$LINUX_SRC/arch/arm64/include/uapi/asm/"* "$SYSROOT/include/asm/"
+    cp -r "$LINUX_SRC/include/uapi/mtd/"* "$SYSROOT/include/mtd/"
+
+    # Generate asm/ fallback wrappers for headers not in arch/arm64
+    for f in "$SYSROOT/include/asm-generic/"*.h; do
+        name=$(basename "$f")
+        if [ ! -f "$SYSROOT/include/asm/$name" ]; then
+            echo "#include <asm-generic/$name>" > "$SYSROOT/include/asm/$name"
+        fi
+    done
+
+    # Sanitize: strip kernel-internal includes and annotations
+    find "$SYSROOT/include/linux" "$SYSROOT/include/asm" "$SYSROOT/include/asm-generic" "$SYSROOT/include/mtd" \
+        -name "*.h" -exec sed -i '' \
+        -e '/#include <linux\/compiler_types.h>/d' \
+        -e '/#include <linux\/compiler.h>/d' \
+        -e 's/ __user / /g' -e 's/ __user$//g' -e 's/__user //g' \
+        -e 's/ __force / /g' -e 's/__force //g' \
+        -e 's/ __iomem / /g' -e 's/__iomem //g' \
+        -e 's/ __rcu / /g' -e 's/__rcu //g' \
+        -e 's/ __bitwise / /g' -e 's/__bitwise //g' \
+        -e 's/ __percpu / /g' -e 's/__percpu //g' \
+        -e 's/__attribute_const__//g' \
+        {} +
+
+    # Create stub headers for kernel internals
+    cat > "$SYSROOT/include/linux/compiler_types.h" << 'STUB'
+#ifndef _LINUX_COMPILER_TYPES_H
+#define _LINUX_COMPILER_TYPES_H
+#define __user
+#define __kernel
+#define __iomem
+#define __force
+#define __bitwise
+#define __rcu
+#define __percpu
+#endif
+STUB
+
+    cat > "$SYSROOT/include/linux/compiler.h" << 'STUB'
+#ifndef _LINUX_COMPILER_H
+#define _LINUX_COMPILER_H
+#include <linux/compiler_types.h>
+#endif
+STUB
+
+    cat > "$SYSROOT/include/linux/version.h" << 'STUB'
+#ifndef _LINUX_VERSION_H
+#define _LINUX_VERSION_H
+#define LINUX_VERSION_CODE 393800
+#define KERNEL_VERSION(a,b,c) (((a) << 16) + ((b) << 8) + (c))
+#endif
+STUB
+
+    echo "    kernel headers installed"
+else
+    echo "==> kernel headers already installed, skipping"
+fi
+
+# ── Step 3: Build compiler-rt builtins (libgcc substitute) ──
+if [ ! -s "$SYSROOT/lib/libgcc.a" ] || [ "$(wc -c < "$SYSROOT/lib/libgcc.a")" -lt 1000 ]; then
+    echo "==> Building compiler-rt builtins..."
+
+    cd "$BUILD_DIR"
+    if [ ! -d "compiler-rt-$COMPILER_RT_VERSION.src" ]; then
+        if [ ! -f "compiler-rt-$COMPILER_RT_VERSION.src.tar.xz" ]; then
+            echo "    Downloading compiler-rt..."
+            curl -LO "https://github.com/llvm/llvm-project/releases/download/llvmorg-$COMPILER_RT_VERSION/compiler-rt-$COMPILER_RT_VERSION.src.tar.xz"
+        fi
+        tar xf "compiler-rt-$COMPILER_RT_VERSION.src.tar.xz"
+    fi
+
+    BUILTINS_SRC="$BUILD_DIR/compiler-rt-$COMPILER_RT_VERSION.src/lib/builtins"
+    BUILTINS_OUT="$BUILD_DIR/builtins-obj"
+    mkdir -p "$BUILTINS_OUT"
+
+    for f in "$BUILTINS_SRC"/*.c; do
+        name=$(basename "$f" .c)
+        clang --target=aarch64-linux-gnu -O2 -fPIC -ffreestanding \
+            -I"$BUILTINS_SRC" \
+            -c "$f" -o "$BUILTINS_OUT/$name.o" 2>/dev/null || true
+    done
+    for f in "$BUILTINS_SRC/aarch64/"*.c; do
+        name=$(basename "$f" .c)
+        clang --target=aarch64-linux-gnu -O2 -fPIC -ffreestanding \
+            -I"$BUILTINS_SRC" \
+            -c "$f" -o "$BUILTINS_OUT/$name.o" 2>/dev/null || true
+    done
+
+    "$AR" rcs "$SYSROOT/lib/libgcc.a" "$BUILTINS_OUT"/*.o
+
+    # Create empty stubs for other gcc libs
+    "$AR" rcs "$SYSROOT/lib/libgcc_eh.a"
+
+    echo "    compiler-rt builtins built"
+else
+    echo "==> compiler-rt builtins already built, skipping"
+fi
+
+# Create stub CRT files (clang -static needs crtbeginT.o, crtend.o)
+if [ ! -f "$SYSROOT/lib/crtbeginT.o" ]; then
+    echo '.text' | clang --target=aarch64-linux-gnu -c -x assembler - -o "$SYSROOT/lib/crtbeginT.o"
+    echo '.text' | clang --target=aarch64-linux-gnu -c -x assembler - -o "$SYSROOT/lib/crtend.o"
+fi
+
+# ── Step 4: Build busybox ──
+if [ ! -f "$STAGING/bin/busybox" ]; then
+    echo "==> Building busybox $BUSYBOX_VERSION..."
+
+    cd "$BUILD_DIR"
+    if [ ! -d "busybox-$BUSYBOX_VERSION" ]; then
+        if [ ! -f "busybox-$BUSYBOX_VERSION.tar.bz2" ]; then
+            echo "    Downloading busybox..."
+            curl -LO "https://busybox.net/downloads/busybox-$BUSYBOX_VERSION.tar.bz2"
+        fi
+        tar xf "busybox-$BUSYBOX_VERSION.tar.bz2"
+    fi
+
+    cd "busybox-$BUSYBOX_VERSION"
+    make HOSTCC=cc defconfig
+
+    # Configure for cross-compilation
+    sed -i '' 's/# CONFIG_STATIC is not set/CONFIG_STATIC=y/' .config
+    sed -i '' "s|CONFIG_SYSROOT=\"\"|CONFIG_SYSROOT=\"$SYSROOT\"|" .config
+    sed -i '' "s|CONFIG_EXTRA_CFLAGS=\"\"|CONFIG_EXTRA_CFLAGS=\"-I$SYSROOT/include\"|" .config
+    sed -i '' "s|CONFIG_EXTRA_LDFLAGS=\"\"|CONFIG_EXTRA_LDFLAGS=\"-L$SYSROOT/lib -fuse-ld=lld\"|" .config
+    sed -i '' "s|CONFIG_PREFIX=\"./_install\"|CONFIG_PREFIX=\"$STAGING\"|" .config
+    sed -i '' 's/CONFIG_STATIC_LIBGCC=y/# CONFIG_STATIC_LIBGCC is not set/' .config
+
+    # Disable console-tools (need Linux VT ioctls we don't support)
+    for opt in KBD_MODE LOADFONT OPENVT SETCONSOLE SETKEYCODES SETLOGCONS \
+               RESET RESIZE SHOWKEY FGCONSOLE CHVT DEALLOCVT DUMPKMAP LOADKMAP \
+               SETFONT FEATURE_SETFONT_TEXTUAL_MAP FEATURE_LOADFONT_PSF2 FEATURE_LOADFONT_RAW \
+               INIT LINUXRC; do
+        sed -i '' "s/CONFIG_${opt}=y/# CONFIG_${opt} is not set/" .config 2>/dev/null || true
+    done
+
+    # Disable features not needed on Vinix
+    for opt in FEATURE_HAVE_RPC FEATURE_INETD_RPC SELINUX PAM FEATURE_SYSTEMD \
+               FEATURE_MOUNT_NFS SWAPON SWAPOFF; do
+        sed -i '' "s/CONFIG_${opt}=y/# CONFIG_${opt} is not set/" .config 2>/dev/null || true
+    done
+
+    make -j"$NPROC" \
+        HOSTCC=cc \
+        CC="clang --target=$TARGET" \
+        AR="$AR" NM="$NM" STRIP="$STRIP" OBJCOPY="$OBJCOPY" \
+        SKIP_STRIP=y
+
+    make install \
+        HOSTCC=cc \
+        CC="clang --target=$TARGET" \
+        AR="$AR" NM="$NM" STRIP="$STRIP" OBJCOPY="$OBJCOPY" \
+        SKIP_STRIP=y
+
+    echo "    busybox installed to $STAGING"
+else
+    echo "==> busybox already built, skipping"
+fi
+
+if [ ! -f "$STAGING/bin/busybox" ]; then
+    echo "ERROR: busybox build failed"
+    exit 1
+fi
+
+echo "==> Verifying busybox binary..."
+file "$STAGING/bin/busybox"
+
+# ── Step 5: Build init (small ELF that execs /bin/sh) ──
+echo "==> Building init..."
+
+cat > "$BUILD_DIR/init.c" << 'INIT_EOF'
+typedef unsigned long u64;
+typedef long i64;
+
+static inline i64 syscall3(u64 nr, u64 a0, u64 a1, u64 a2) {
+    register u64 x8 __asm__("x8") = nr;
+    register u64 x0 __asm__("x0") = a0;
+    register u64 x1 __asm__("x1") = a1;
+    register u64 x2 __asm__("x2") = a2;
+    __asm__ volatile("svc #0"
+        : "+r"(x0)
+        : "r"(x8), "r"(x1), "r"(x2)
+        : "memory");
+    return (i64)x0;
+}
+
+static inline i64 syscall1(u64 nr, u64 a0) {
+    register u64 x8 __asm__("x8") = nr;
+    register u64 x0 __asm__("x0") = a0;
+    __asm__ volatile("svc #0" : "+r"(x0) : "r"(x8) : "memory");
+    return (i64)x0;
+}
+
+#define SYS_write  64
+#define SYS_execve 221
+#define SYS_exit   93
+
+static u64 strlen(const char *s) { u64 n = 0; while (s[n]) n++; return n; }
+static void puts(const char *s) { syscall3(SYS_write, 1, (u64)s, strlen(s)); }
+
+void _start(void) {
+    puts("\n  Vinix (aarch64) — starting /bin/sh\n\n");
+
+    char *argv[] = {"/bin/sh", (char *)0};
+    char *envp[] = {
+        "PATH=/bin:/sbin:/usr/bin:/usr/sbin",
+        "HOME=/",
+        "TERM=linux",
+        "PS1=vinix# ",
+        (char *)0
+    };
+
+    syscall3(SYS_execve, (u64)argv[0], (u64)argv, (u64)envp);
+
+    puts("init: execve /bin/sh failed\n");
+    syscall1(SYS_exit, 1);
+    for (;;) ;
+}
+INIT_EOF
+
+mkdir -p "$STAGING/sbin"
+clang -target aarch64-linux-none -nostdlib -ffreestanding -O2 -c \
+    -o "$BUILD_DIR/init.o" "$BUILD_DIR/init.c"
+ld.lld -m aarch64elf --nostdlib -static \
+    -o "$STAGING/sbin/init" "$BUILD_DIR/init.o"
+
+echo "    init binary built"
+
+# ── Step 6: Create filesystem and package initramfs ──
+echo "==> Setting up filesystem..."
+mkdir -p "$STAGING"/{dev,proc,sys,tmp,etc,var,root}
+
+cat > "$STAGING/etc/passwd" << 'EOF'
+root:x:0:0:root:/root:/bin/sh
+EOF
+
+cat > "$STAGING/etc/group" << 'EOF'
+root:x:0:
+EOF
+
+echo "vinix" > "$STAGING/etc/hostname"
+
+cat > "$STAGING/etc/profile" << 'EOF'
+export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export HOME=/root
+export TERM=linux
+export PS1='vinix# '
+EOF
+
+echo "==> Packaging initramfs..."
+INITRAMFS="$INIT_DIR/initramfs.tar"
+mkdir -p "$INIT_DIR"
+cd "$STAGING"
+COPYFILE_DISABLE=1 tar --format=ustar -cf "$INITRAMFS" .
+echo "    initramfs: $(du -h "$INITRAMFS" | cut -f1)"
+echo ""
+echo "=== Build complete ==="
+echo "Initramfs: $INITRAMFS"
+echo "Busybox applets: $(find "$STAGING" -type l | wc -l | tr -d ' ')"
+echo ""
+echo "To boot: ./run-aarch64.sh"

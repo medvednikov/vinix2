@@ -10,6 +10,15 @@
 // Size of saved register frame (x0-x30 + sp + pc + pstate = 34 * 8 = 272, aligned to 288)
 .equ FRAME_SIZE, 288
 
+// PL011 UART MMIO addresses (HHDM-mapped)
+.equ UART_BASE, 0xffff000009000000
+.equ UART_DR,   0xffff000009000000  // Data Register
+
+// HVF workaround is now in syscall__leave (V code).
+// Kept as a no-op macro for non-SVC lower-EL return paths.
+.macro HVF_SYNC_BARRIER
+.endm
+
 .macro SAVE_REGS
     // Make room on stack
     sub sp, sp, #FRAME_SIZE
@@ -78,6 +87,58 @@
 
     // Restore stack pointer
     add sp, sp, #FRAME_SIZE
+
+    // ISB forces pipeline sync before eret. Under HVF, MSR to ELR_EL1/SPSR_EL1
+    // traps to EL2; without ISB, HVF may not sequence register updates before eret.
+    isb
+
+    eret
+.endm
+
+// Like RESTORE_REGS but also restores SP_EL0 from the saved frame.
+// Used for return-to-EL0 paths (lower EL exception handlers) where
+// sched_switch_context may have corrupted SP_EL0 with a kernel address
+// (HVF workaround sets SP_EL0 = SP_EL1 for EL1h eret).
+.macro RESTORE_REGS_TO_EL0
+    // Restore SPSR_EL1
+    ldr x0, [sp, #264]
+    msr spsr_el1, x0
+
+    // Restore ELR_EL1
+    ldr x0, [sp, #256]
+    msr elr_el1, x0
+
+    // Restore SP_EL0 from saved frame.
+    // `msr SP_EL0, xN` hangs under HVF, so use SPSel trick.
+    ldr x0, [sp, #248]
+    msr SPSel, #0              // now 'sp' refers to SP_EL0
+    mov sp, x0                 // SP_EL0 = saved user stack pointer
+    msr SPSel, #1              // back to SP_EL1 (kernel stack intact)
+
+    // Restore x30 (LR)
+    ldr x30, [sp, #240]
+
+    // Restore x0-x29
+    ldp x28, x29, [sp, #224]
+    ldp x26, x27, [sp, #208]
+    ldp x24, x25, [sp, #192]
+    ldp x22, x23, [sp, #176]
+    ldp x20, x21, [sp, #160]
+    ldp x18, x19, [sp, #144]
+    ldp x16, x17, [sp, #128]
+    ldp x14, x15, [sp, #112]
+    ldp x12, x13, [sp, #96]
+    ldp x10, x11, [sp, #80]
+    ldp x8, x9, [sp, #64]
+    ldp x6, x7, [sp, #48]
+    ldp x4, x5, [sp, #32]
+    ldp x2, x3, [sp, #16]
+    ldp x0, x1, [sp, #0]
+
+    // Restore kernel stack pointer (SP_EL1)
+    add sp, sp, #FRAME_SIZE
+
+    isb
 
     eret
 .endm
@@ -166,6 +227,10 @@ handle_spx_serror:
 
 handle_lower64_sync:
     SAVE_REGS
+    // Fix SP: SAVE_REGS saved SP_EL1 (kernel stack) at [sp,#248],
+    // but for lower EL exceptions we need SP_EL0 (user stack).
+    mrs x9, SP_EL0
+    str x9, [sp, #248]
     mrs x9, esr_el1
     lsr x10, x9, #26          // EC field (bits [31:26])
     cmp x10, #0x15             // SVC from AArch64?
@@ -175,7 +240,8 @@ handle_lower64_sync:
     mrs x1, far_el1            // arg1: FAR
     mov x2, sp                 // arg2: GPRState pointer
     bl exception__sync_handler
-    RESTORE_REGS
+    HVF_SYNC_BARRIER
+    RESTORE_REGS_TO_EL0
 
 handle_svc:
     // Syscall dispatch. Saved GPRState is on stack (sp points to x0 slot).
@@ -186,8 +252,8 @@ handle_svc:
     ldp x3, x4, [sp, #16]     // original x2 -> x3, original x3 -> x4
     ldp x5, x6, [sp, #32]     // original x4 -> x5, original x5 -> x6
     mov x0, sp                 // first C arg = GPRState pointer
-    // Bounds check syscall number
-    cmp x9, #66
+    // Bounds check syscall number (Linux aarch64 numbers, max 300)
+    cmp x9, #300
     b.ge .svc_invalid
     // Dispatch via syscall_table[x9]
     adrp x10, syscall_table
@@ -199,32 +265,43 @@ handle_svc:
     // Check for pending signals before returning to userspace
     mov x0, sp
     bl syscall__leave
-    RESTORE_REGS
+    HVF_SYNC_BARRIER
+    RESTORE_REGS_TO_EL0
 
 .svc_invalid:
     mov x0, #-1                // return -1
     mov x1, #38                // ENOSYS
     stp x0, x1, [sp, #0]
-    RESTORE_REGS
+    HVF_SYNC_BARRIER
+    RESTORE_REGS_TO_EL0
 
 handle_lower64_irq:
     SAVE_REGS
+    mrs x9, SP_EL0
+    str x9, [sp, #248]
     mov x0, sp
     bl exception__irq_handler
-    RESTORE_REGS
+    HVF_SYNC_BARRIER
+    RESTORE_REGS_TO_EL0
 
 handle_lower64_fiq:
     SAVE_REGS
+    mrs x9, SP_EL0
+    str x9, [sp, #248]
     mov x0, sp
     bl exception__irq_handler
-    RESTORE_REGS
+    HVF_SYNC_BARRIER
+    RESTORE_REGS_TO_EL0
 
 handle_lower64_serror:
     SAVE_REGS
+    mrs x9, SP_EL0
+    str x9, [sp, #248]
     mrs x0, esr_el1
     mrs x1, far_el1
     mov x2, sp
     bl exception__sync_handler
-    RESTORE_REGS
+    HVF_SYNC_BARRIER
+    RESTORE_REGS_TO_EL0
 
 .section .note.GNU-stack,"",%progbits

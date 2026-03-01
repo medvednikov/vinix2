@@ -28,6 +28,30 @@ pub fn getc() int {
 	return int(unsafe { *&u8(uart_base + uartdr) })
 }
 
+pub fn get_base() u64 {
+	return uart_base
+}
+
+// Write to UARTDR with a single UARTFR read (no loop). Used as HVF workaround.
+// Both the read and write are MMIO operations that force HVF vmexits.
+pub fn putc_raw(c u8) {
+	if uart_base == 0 {
+		return
+	}
+	// Read UARTFR (MMIO read → HVF trap)
+	fr := unsafe { *&u8(uart_base + uartfr) }
+	_ = fr
+	// Write UARTDR (MMIO write → HVF trap)
+	unsafe {
+		*&u8(uart_base + uartdr) = c
+	}
+	// Compiler barrier
+	asm volatile aarch64 {
+		yield
+		; ; ; memory
+	}
+}
+
 pub fn putc(c u8) {
 	if uart_base == 0 {
 		return
