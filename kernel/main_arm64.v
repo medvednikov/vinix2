@@ -43,6 +43,10 @@ __global (
 	}
 )
 
+fn segfault_kill_process(gpr_state voidptr, status int) {
+	userland.syscall_exit(gpr_state, status)
+}
+
 fn kmain_thread() {
 	print('kmain_thread: started\n')
 
@@ -82,6 +86,10 @@ fn kmain_thread() {
 
 	table.init_syscall_table()
 	print('kmain_thread: syscall table done\n')
+
+	// Register segfault handler so user-space crashes kill the process
+	// instead of hanging the kernel
+	exception.register_segfault_handler(segfault_kill_process)
 
 	streams.initialise()
 	print('kmain_thread: streams done\n')

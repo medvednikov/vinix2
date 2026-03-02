@@ -133,24 +133,20 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap) ?&memory.Pagemap {
 
 			new_global_range.shadow_pagemap.top_level = &u64(memory.pmm_alloc(1))
 
-			if local_range.flags & map_anonymous != 0 {
-				for i := local_range.base; i < local_range.base + local_range.length; i += page_size {
-					old_pte := old_pagemap.virt2pte(i, false) or { continue }
-					if unsafe { *old_pte } & 1 == 0 {
-						continue
-					}
-					new_pte := new_pagemap.virt2pte(i, true) or { return none }
-					new_spte := new_global_range.shadow_pagemap.virt2pte(i, true) or { return none }
-					page := memory.pmm_alloc_nozero(1)
-					unsafe {
-						C.memcpy(voidptr(u64(page) + higher_half), voidptr(
-							(*old_pte & memory.pte_flags_mask) + higher_half), page_size)
-						*new_pte = (*old_pte & ~memory.pte_flags_mask) | u64(page)
-						*new_spte = *new_pte
-					}
+			for i := local_range.base; i < local_range.base + local_range.length; i += page_size {
+				old_pte := old_pagemap.virt2pte(i, false) or { continue }
+				if unsafe { *old_pte } & 1 == 0 {
+					continue
 				}
-			} else {
-				panic('non anon fork')
+				new_pte := new_pagemap.virt2pte(i, true) or { return none }
+				new_spte := new_global_range.shadow_pagemap.virt2pte(i, true) or { return none }
+				page := memory.pmm_alloc_nozero(1)
+				unsafe {
+					C.memcpy(voidptr(u64(page) + higher_half), voidptr(
+						(*old_pte & memory.pte_flags_mask) + higher_half), page_size)
+					*new_pte = (*old_pte & ~memory.pte_flags_mask) | u64(page)
+					*new_spte = *new_pte
+				}
 			}
 		}
 
@@ -163,15 +159,23 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap) ?&memory.Pagemap {
 pub fn map_page_in_range(_g &MmapRangeGlobal, virt_addr u64, phys_addr u64, prot int) ? {
 	mut g := unsafe { _g }
 
-	mut pt_flags := memory.pte_present | memory.pte_user
+	// Shadow pagemap always gets full access (kernel tracking only)
+	shadow_flags := memory.pte_present | memory.pte_writable | memory.pte_noexec
+	g.shadow_pagemap.map_page(virt_addr, phys_addr, shadow_flags) or { return none }
+
+	// Process pagemap: PROT_NONE → no pte_user (EL0 cannot access).
+	// Page remains valid (EL1 can still access) so flag_page can
+	// extract the physical address later if mprotect restores access.
+	mut pt_flags := memory.pte_present
+	if prot != prot_none {
+		pt_flags |= memory.pte_user
+	}
 	if prot & prot_write != 0 {
 		pt_flags |= memory.pte_writable
 	}
 	if prot & prot_exec == 0 {
 		pt_flags |= memory.pte_noexec
 	}
-
-	g.shadow_pagemap.map_page(virt_addr, phys_addr, pt_flags) or { return none }
 
 	for i := u64(0); i < g.locals.len; i++ {
 		mut l := g.locals[i]
@@ -381,7 +385,10 @@ pub fn mprotect_unlocked(mut pagemap memory.Pagemap, addr voidptr, _length u64, 
 		}
 
 		for j := snip_begin; j < snip_end; j += page_size {
-			mut pt_flags := memory.pte_present | memory.pte_user
+			mut pt_flags := memory.pte_present
+			if prot != prot_none {
+				pt_flags |= memory.pte_user
+			}
 			if prot & prot_write != 0 {
 				pt_flags |= memory.pte_writable
 			}

@@ -253,6 +253,7 @@ fn (mut this UnixSocket) accept(_handle voidptr) ?&resource.Resource {
 			errno.set(errno.ewouldblock)
 			return none
 		}
+		print('unix accept: waiting for connection\n')
 		this.l.release()
 		mut events := [&this.event]
 		event.await(mut events, true) or {
@@ -263,6 +264,8 @@ fn (mut this UnixSocket) accept(_handle voidptr) ?&resource.Resource {
 		unsafe { events.free() }
 		this.l.acquire()
 	}
+
+	print('unix accept: got connection, setting up peer\n')
 
 	mut peer := this.backlog.pop()
 
@@ -283,16 +286,10 @@ fn (mut this UnixSocket) accept(_handle voidptr) ?&resource.Resource {
 		this.status &= ~file.pollin
 	}
 
+	print('unix accept: triggering client connection_event\n')
 	event.trigger(mut peer.connection_event, false)
 
-	mut events := [&this.connection_event]
-	event.await(mut events, true) or {
-		unsafe { events.free() }
-		errno.set(errno.eintr)
-		return none
-	}
-	unsafe { events.free() }
-
+	print('unix accept: done\n')
 	return connection_socket
 }
 
@@ -308,9 +305,12 @@ fn (mut this UnixSocket) connect(handle voidptr, _addr voidptr, addrlen u32) ? {
 
 	path := unsafe { cstring_to_vstring(&addr.sun_path[0]) }
 
-	C.printf(c'UNIX socket: Wants to connect to %s\n', path.str)
+	print('unix connect: resolving path\n')
 
-	mut target := fs.get_node(t.process.current_directory, path, true) or { return none }
+	mut target := fs.get_node(t.process.current_directory, path, true) or {
+		print('unix connect: path not found\n')
+		return none
+	}
 
 	mut target_res := target.resource
 
@@ -319,16 +319,18 @@ fn (mut this UnixSocket) connect(handle voidptr, _addr voidptr, addrlen u32) ? {
 	if mut target_res is UnixSocket {
 		socket = target_res
 	} else {
+		print('unix connect: not a socket\n')
 		errno.set(errno.einval)
 		return none
 	}
 
-	// ----
-
 	if socket.listening == false {
+		print('unix connect: not listening\n')
 		errno.set(errno.econnrefused)
 		return none
 	}
+
+	print('unix connect: adding to backlog\n')
 
 	socket.l.acquire()
 
@@ -339,6 +341,8 @@ fn (mut this UnixSocket) connect(handle voidptr, _addr voidptr, addrlen u32) ? {
 
 	socket.l.release()
 
+	print('unix connect: waiting for accept\n')
+
 	mut events := [&this.connection_event]
 	event.await(mut events, true) or {
 		unsafe { events.free() }
@@ -347,9 +351,7 @@ fn (mut this UnixSocket) connect(handle voidptr, _addr voidptr, addrlen u32) ? {
 	}
 	unsafe { events.free() }
 
-	event.trigger(mut socket.connection_event, false)
-
-	C.printf(c'UNIX socket: Connected!\n')
+	print('unix connect: connected!\n')
 
 	this.status |= file.pollout
 	event.trigger(mut this.event, false)
@@ -367,7 +369,7 @@ fn (mut this UnixSocket) bind(handle voidptr, _addr voidptr, addrlen u32) ? {
 
 	path := unsafe { cstring_to_vstring(&addr.sun_path[0]) }
 
-	mut node := fs.create(t.process.current_directory, path, stat.ifsock) or { return none }
+	mut node := fs.create(t.process.current_directory, path, stat.ifsock | 0o777) or { return none }
 
 	this.stat = node.resource.stat
 	node.resource = unsafe { this }

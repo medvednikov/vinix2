@@ -114,7 +114,10 @@ pub fn syscall_epoll_ctl(_ voidptr, epfd int, op int, fd int, _event &EpollEvent
 		epoll_fd.unref()
 	}
 
-	mut epoll_res := &EpollResource(unsafe { epoll_fd.handle.resource })
+	// V interface struct layout: { union { void* _object; ... }; u32 _typ; field_ptrs... }
+	// The object pointer is at offset 0 of the interface struct.
+	// Cannot simply cast &Resource to &EpollResource — must extract the object pointer.
+	mut epoll_res := unsafe { &EpollResource(*&voidptr(epoll_fd.handle.resource)) }
 
 	match op {
 		epoll_ctl_add {
@@ -182,7 +185,7 @@ pub fn syscall_epoll_pwait(_ voidptr, epfd int, events_buf &EpollEvent, maxevent
 		epoll_fd.unref()
 	}
 
-	mut epoll_res := &EpollResource(unsafe { epoll_fd.handle.resource })
+	mut epoll_res := unsafe { &EpollResource(*&voidptr(epoll_fd.handle.resource)) }
 
 	oldmask := t.masked_signals
 	if voidptr(sigmask) != unsafe { nil } {

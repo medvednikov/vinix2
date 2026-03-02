@@ -426,13 +426,15 @@ pub fn syscall_fork(gpr_state &cpulocal.GPRState) (u64, u64) {
 
 	new_process.name = '${old_process.name}[${new_process.pid}]'
 
-	// Dup all FDs
+	// Dup all FDs, preserving O_CLOEXEC flags
 	for i := 0; i < proc.max_fds; i++ {
 		if old_process.fds[i] == unsafe { nil } {
 			continue
 		}
-
-		file.fdnum_dup(old_process, i, new_process, i, 0, true, false) or { panic('') }
+		old_fd := unsafe { &file.FD(old_process.fds[i]) }
+		file.fdnum_dup(old_process, i, new_process, i, old_fd.flags, true, false) or {
+			panic('')
+		}
 	}
 
 	stack_size := u64(0x200000)
@@ -565,6 +567,20 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 	} else {
 		mut t := proc.current_thread()
 		mut curr_process := t.process
+
+		// Close O_CLOEXEC file descriptors before exec.
+		// This is critical for pipe EOF detection: popen creates pipes
+		// with O_CLOEXEC, and leaked FDs prevent pipe refcount from
+		// reaching 1, blocking EOF on reads.
+		for i := 0; i < proc.max_fds; i++ {
+			fd_ptr := unsafe { &file.FD(curr_process.fds[i]) }
+			if fd_ptr == unsafe { nil } {
+				continue
+			}
+			if fd_ptr.flags & resource.o_cloexec != 0 {
+				file.fdnum_close(curr_process, i, true) or {}
+			}
+		}
 
 		mut old_pagemap := curr_process.pagemap
 

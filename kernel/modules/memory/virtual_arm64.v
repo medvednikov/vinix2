@@ -203,6 +203,8 @@ pub fn (mut pagemap Pagemap) map_page(virt u64, phys u64, flags u64) ? {
 	unsafe {
 		*entry = portable_to_arm64_pte(phys, flags)
 	}
+	// Invalidate any stale TLB entry for this virtual address.
+	cpu.tlbi_vaae1(virt >> 12)
 }
 
 @[_linker_section: '.requests']

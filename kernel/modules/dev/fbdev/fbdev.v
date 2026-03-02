@@ -99,9 +99,9 @@ fn (mut this FramebufferNode) ioctl(handle voidptr, request u64, argp voidptr) ?
 			errno.set(errno.einval)
 			return none
 		}
-		ioctl.fbioputcmap {
-			errno.set(errno.einval)
-			return none
+		ioctl.fbioputcmap, ioctl.fbiogetcmap {
+			// Colormap operations are no-ops for TrueColor framebuffers
+			return 0
 		}
 		else {
 			panic('${request}')

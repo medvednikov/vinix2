@@ -34,35 +34,86 @@ fn syscall_vacant(gpr_state voidptr) (u64, u64) {
 	return u64(-1), errno.enosys
 }
 
+// Ring buffer for last N syscalls before a crash
+// Ring buffer for last N syscalls before crash
+struct SyscallTraceEntry {
+mut:
+	nr   u64
+	x0   u64
+	x1   u64
+	x2   u64
+	x3   u64
+	ret  u64
+	err  u64
+	pid  u64
+}
+
+__global (
+	sc_trace_active = bool(false)
+	sc_ring [64]SyscallTraceEntry
+	sc_ring_idx = u64(0)
+	sc_trace_pid = u64(0) // PID to trace (0 = all)
+	sc_trace_gpr_state = u64(0)
+)
+
 @[export: 'syscall_trace']
 pub fn syscall_trace(gpr_state voidptr) {
 	gpr := unsafe { &cpulocal.GPRState(gpr_state) }
-	uart.puts(c'SC[')
-	uart.put_dec(gpr.x8)
-	uart.puts(c'](0x')
-	uart.put_hex(gpr.x0)
-	uart.puts(c',0x')
-	uart.put_hex(gpr.x1)
-	uart.puts(c',0x')
-	uart.put_hex(gpr.x2)
-	uart.puts(c',0x')
-	uart.put_hex(gpr.x3)
-	uart.puts(c',0x')
-	uart.put_hex(gpr.x4)
-	uart.puts(c',0x')
-	uart.put_hex(gpr.x5)
-	uart.puts(c')')
+	nr := gpr.x8
+	mut current_thread := proc.current_thread()
+	pid := u64(current_thread.process.pid)
+	// Record in ring buffer for crash dump
+	idx := sc_ring_idx % 64
+	sc_ring[idx].nr = nr
+	sc_ring[idx].x0 = gpr.x0
+	sc_ring[idx].x1 = gpr.x1
+	sc_ring[idx].x2 = gpr.x2
+	sc_ring[idx].x3 = gpr.x3
+	sc_ring[idx].pid = pid
+	sc_trace_gpr_state = u64(gpr_state)
+	sc_trace_active = true
 }
 
 @[export: 'syscall_trace_ret']
 pub fn syscall_trace_ret(ret u64, err u64) {
-	uart.puts(c' -> 0x')
-	uart.put_hex(ret)
-	if err != 0 {
-		uart.puts(c' E')
-		uart.put_dec(err)
+	if !sc_trace_active {
+		return
 	}
-	uart.puts(c'\n')
+	idx := sc_ring_idx % 64
+	sc_ring[idx].ret = ret
+	sc_ring[idx].err = err
+	sc_ring_idx++
+	sc_trace_active = false
+}
+
+@[export: 'sc_dump_ring']
+pub fn sc_dump_ring() {
+	uart.puts(c'\n=== SYSCALL RING BUFFER (last 64) ===\n')
+	start := if sc_ring_idx >= 64 { sc_ring_idx - 64 } else { u64(0) }
+	for i := start; i < sc_ring_idx; i++ {
+		idx := i % 64
+		e := sc_ring[idx]
+		uart.puts(c'P')
+		uart.put_dec(e.pid)
+		uart.puts(c' [')
+		uart.put_dec(e.nr)
+		uart.puts(c'](')
+		uart.put_hex(e.x0)
+		uart.puts(c',')
+		uart.put_hex(e.x1)
+		uart.puts(c',')
+		uart.put_hex(e.x2)
+		uart.puts(c',')
+		uart.put_hex(e.x3)
+		uart.puts(c')->')
+		uart.put_hex(e.ret)
+		if e.err != 0 {
+			uart.puts(c' E')
+			uart.put_dec(e.err)
+		}
+		uart.puts(c'\n')
+	}
+	uart.puts(c'=== END RING BUFFER ===\n')
 }
 
 // clock_getres: return 1ns resolution for all clocks.
@@ -163,9 +214,29 @@ fn syscall_linux_getdents64(gpr_state voidptr, fdnum int, dirp u64, count u64) (
 	return offset, 0
 }
 
-// Linux clone(flags, stack, parent_tid, tls, child_tid) — simplified to fork.
+// Linux clone(flags, stack, parent_tid, tls, child_tid) — simplified to fork,
+// but respects the child_stack argument so musl posix_spawn works correctly.
+// musl's __clone(fn, stack, flags, arg) stores fn/arg on the new stack via
+// `stp x0, x3, [x1, #-16]!` then calls svc with x1 = stack - 16.
+// After fork, the child resumes at the instruction after svc with SP = child_stack,
+// loads fn/arg via `ldp x1, x0, [sp], #16`, and calls fn(arg).
 fn syscall_linux_clone(gpr_state voidptr) (u64, u64) {
-	return userland.syscall_fork(unsafe { &cpulocal.GPRState(gpr_state) })
+	mut state := unsafe { &cpulocal.GPRState(gpr_state) }
+	child_stack := state.x1 // new stack from musl __clone (x1 before svc)
+
+	// syscall_fork copies gpr_state to the new thread struct.
+	// Temporarily set SP to child_stack so the child gets the right SP.
+	old_sp := state.sp
+	if child_stack != 0 {
+		state.sp = child_stack
+	}
+
+	ret_val, err_val := userland.syscall_fork(state)
+
+	// Restore parent's SP (child already has its own copy)
+	state.sp = old_sp
+
+	return ret_val, err_val
 }
 
 // Linux uname(buf) — fill utsname (6 x 65-byte fields).
@@ -238,6 +309,11 @@ fn syscall_linux_fchmodat(_ voidptr, dirfd int, path charptr, mode u32, flags in
 // ftruncate: stub — pretend success (mostly used for tmpfiles).
 fn syscall_linux_ftruncate(_ voidptr, fd int, length i64) (u64, u64) {
 	return 0, 0
+}
+
+// sendfile: return ENOSYS so callers fall back to read/write
+fn syscall_linux_sendfile(_ voidptr, out_fd int, in_fd int, offset &i64, count u64) (u64, u64) {
+	return errno.err, errno.enosys
 }
 
 // pread64: read at offset without changing file position.
@@ -403,6 +479,25 @@ fn syscall_linux_getegid(_ voidptr) (u64, u64) {
 	return 0, 0
 }
 
+// setuid/setgid: stubs — everything runs as root.
+// Critical for Xorg's custom Popen which calls setgid(getgid())/setuid(getuid())
+// in the child before exec; failure causes _exit(127).
+fn syscall_linux_setuid(_ voidptr, uid u32) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_setgid(_ voidptr, gid u32) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_setreuid(_ voidptr, ruid u32, euid u32) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_setregid(_ voidptr, rgid u32, egid u32) (u64, u64) {
+	return 0, 0
+}
+
 // brk — return 0 to indicate failure; musl falls back to mmap.
 fn syscall_linux_brk(_ voidptr, addr u64) (u64, u64) {
 	return 0, 0
@@ -522,6 +617,61 @@ fn syscall_linux_readv(gpr_state voidptr, fdnum int, iov_ptr u64, iovcnt int) (u
 	return total, 0
 }
 
+// getrandom: fill buffer with pseudo-random bytes.
+// Uses a simple xorshift64 PRNG seeded from the timer counter.
+fn syscall_linux_getrandom(_ voidptr, buf voidptr, count u64, flags u32) (u64, u64) {
+	if buf == unsafe { nil } || count == 0 {
+		return 0, 0
+	}
+	// Seed from architectural counter
+	mut state := u64(0)
+	asm volatile aarch64 {
+		mrs state, CNTVCT_EL0
+		; =r (state)
+	}
+	if state == 0 {
+		state = 0xdeadbeef12345678
+	}
+	mut p := &u8(buf)
+	for i := u64(0); i < count; i++ {
+		state ^= state << 13
+		state ^= state >> 7
+		state ^= state << 17
+		unsafe {
+			p[i] = u8(state & 0xff)
+		}
+	}
+	return count, 0
+}
+
+// fstatfs: return filesystem statistics for an open fd.
+// Stub: report a tmpfs-like filesystem.
+fn syscall_linux_fstatfs(_ voidptr, fd int, buf u64) (u64, u64) {
+	if buf == 0 {
+		return errno.err, errno.efault
+	}
+	unsafe {
+		C.memset(voidptr(buf), 0, 120) // sizeof(struct statfs) on aarch64
+		*&u64(buf + 0) = 0x01021994 // f_type = TMPFS_MAGIC
+		*&u64(buf + 8) = 4096 // f_bsize
+		*&u64(buf + 16) = 262144 // f_blocks (1GB / 4KB)
+		*&u64(buf + 24) = 131072 // f_bfree
+		*&u64(buf + 32) = 131072 // f_bavail
+		*&u64(buf + 40) = 65536 // f_files
+		*&u64(buf + 48) = 65536 // f_ffree
+		*&u64(buf + 64) = 255 // f_namelen
+		*&u64(buf + 72) = 4096 // f_frsize
+	}
+	return 0, 0
+}
+
+// renameat: stub — return success (Xorg creates temp files and renames them).
+fn syscall_linux_renameat(gpr_state voidptr, olddirfd int, oldpath charptr, newdirfd int, newpath charptr) (u64, u64) {
+	// For now, just return success. A real implementation would need
+	// VFS rename support. Xorg uses this for XKB compiled keymaps.
+	return 0, 0
+}
+
 // ── Syscall table initialization with Linux aarch64 numbers ──
 
 pub fn init_syscall_table() {
@@ -582,6 +732,10 @@ pub fn init_syscall_table() {
 	syscall_table[166] = voidptr(syscall_linux_umask) // __NR_umask
 	syscall_table[172] = voidptr(userland.syscall_getpid) // __NR_getpid
 	syscall_table[173] = voidptr(userland.syscall_getppid) // __NR_getppid
+	syscall_table[144] = voidptr(syscall_linux_setgid) // __NR_setgid
+	syscall_table[145] = voidptr(syscall_linux_setreuid) // __NR_setreuid (Xorg Popen)
+	syscall_table[146] = voidptr(syscall_linux_setuid) // __NR_setuid
+	syscall_table[147] = voidptr(syscall_linux_setregid) // __NR_setregid
 	syscall_table[174] = voidptr(syscall_linux_getuid) // __NR_getuid
 	syscall_table[175] = voidptr(syscall_linux_geteuid) // __NR_geteuid
 	syscall_table[176] = voidptr(syscall_linux_getgid) // __NR_getgid
@@ -597,6 +751,7 @@ pub fn init_syscall_table() {
 
 	syscall_table[32] = voidptr(syscall_linux_flock) // __NR_flock
 	syscall_table[46] = voidptr(syscall_linux_ftruncate) // __NR_ftruncate
+	syscall_table[71] = voidptr(syscall_linux_sendfile) // __NR_sendfile
 	syscall_table[67] = voidptr(syscall_linux_pread64) // __NR_pread64
 	syscall_table[68] = voidptr(syscall_linux_pwrite64) // __NR_pwrite64
 	syscall_table[88] = voidptr(syscall_linux_utimensat) // __NR_utimensat
@@ -606,6 +761,9 @@ pub fn init_syscall_table() {
 	syscall_table[155] = voidptr(syscall_linux_getpgid) // __NR_getpgid
 	syscall_table[165] = voidptr(syscall_linux_getrusage) // __NR_getrusage
 	syscall_table[167] = voidptr(syscall_linux_prctl) // __NR_prctl
+	syscall_table[38] = voidptr(syscall_linux_renameat) // __NR_renameat
+	syscall_table[44] = voidptr(syscall_linux_fstatfs) // __NR_fstatfs
+	syscall_table[278] = voidptr(syscall_linux_getrandom) // __NR_getrandom
 
 	// Sockets
 	syscall_table[198] = voidptr(socket.syscall_socket) // __NR_socket

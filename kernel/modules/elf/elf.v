@@ -91,9 +91,10 @@ pub mut:
 	sh_entsize    u64
 }
 
-pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxval, string) {
+pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, _base u64) !(Auxval, string) {
 	mut res := unsafe { _res }
 	mut pagemap := unsafe { _pagemap }
+	mut base := _base
 
 	mut header := &Header{}
 
@@ -107,6 +108,14 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 		|| header.ident[ei_osabi] != abi_sysv
 		|| (header.machine != arch_x86_64 && header.machine != arch_aarch64) {
 		return error('elf: Unsupported ELF file')
+	}
+
+	// PIE/ET_DYN binaries have p_vaddr starting at 0. Loading at base=0
+	// would map code at virtual address 0, breaking null pointer checks
+	// in ld-musl and userspace. Apply a non-zero base for PIE binaries
+	// when no explicit base is given (base=0 means "auto" for ET_DYN).
+	if base == 0 && header.@type == u16(et_dyn) {
+		base = 0x200000
 	}
 
 	mut auxval := Auxval{
