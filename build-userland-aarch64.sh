@@ -385,9 +385,10 @@ void _start(void) {
     char *argv[] = {"/bin/sh", (char *)0};
     char *envp[] = {
         "PATH=/aarch64-linux-musl-native/bin:/bin:/sbin:/usr/bin:/usr/sbin",
-        "HOME=/",
+        "HOME=/root",
         "TERM=linux",
         "PS1=vinix# ",
+        "LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules",
         (char *)0
     };
 
@@ -409,7 +410,7 @@ echo "    init binary built"
 
 # ── Step 7: Create filesystem and package initramfs ──
 echo "==> Setting up filesystem..."
-mkdir -p "$STAGING"/{dev,proc,sys,tmp,etc,var,root}
+mkdir -p "$STAGING"/{dev,proc,sys,tmp,etc,var/log,var/run,root}
 
 cat > "$STAGING/etc/passwd" << 'EOF'
 root:x:0:0:root:/root:/bin/sh
@@ -426,6 +427,7 @@ export PATH=/aarch64-linux-musl-native/bin:/bin:/sbin:/usr/bin:/usr/sbin
 export HOME=/root
 export TERM=linux
 export PS1='vinix# '
+export LD_LIBRARY_PATH=/usr/lib:/usr/lib/xorg/modules
 EOF
 
 # Add test hello.c
@@ -436,6 +438,122 @@ int main(void) {
     return 0;
 }
 EOF
+
+# ── Step 8: Integrate X11 (Xorg + xclock) ──
+X11_STAGING="$SCRIPT_DIR/build-aarch64-x11/staging"
+if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
+    echo "==> Integrating X11..."
+
+    # Dynamic linker
+    mkdir -p "$STAGING/lib"
+    cp -a "$X11_STAGING/lib/"* "$STAGING/lib/"
+
+    # Binaries
+    mkdir -p "$STAGING/usr/bin"
+    cp -a "$X11_STAGING/usr/bin/"* "$STAGING/usr/bin/"
+
+    # Shared libraries
+    mkdir -p "$STAGING/usr/lib"
+    cp -a "$X11_STAGING/usr/lib/"*.so* "$STAGING/usr/lib/" 2>/dev/null || true
+
+    # Resolve .so symlinks to regular files.
+    # musl ld.so (1.2.4+) opens libraries with O_NOFOLLOW, so symlinks
+    # cause ELOOP. Replace each symlink with a copy of its target.
+    for link in "$STAGING/usr/lib/"*.so*; do
+        [ -L "$link" ] || continue
+        target=$(readlink "$link")
+        # Resolve relative target
+        real="$(cd "$(dirname "$link")" && realpath -q "$target" 2>/dev/null || echo "$(dirname "$link")/$target")"
+        if [ -f "$real" ]; then
+            rm "$link"
+            cp "$real" "$link"
+        fi
+    done
+    # Also fix /lib symlinks (ld-musl, libc)
+    for link in "$STAGING/lib/"*.so*; do
+        [ -L "$link" ] || continue
+        target=$(readlink "$link")
+        real="$(cd "$(dirname "$link")" && realpath -q "$target" 2>/dev/null || echo "$(dirname "$link")/$target")"
+        if [ -f "$real" ]; then
+            rm "$link"
+            cp "$real" "$link"
+        fi
+    done
+
+    # Xorg modules
+    mkdir -p "$STAGING/usr/lib/xorg/modules/drivers"
+    cp -a "$X11_STAGING/usr/lib/xorg/modules/"*.so "$STAGING/usr/lib/xorg/modules/"
+    cp -a "$X11_STAGING/usr/lib/xorg/modules/drivers/"*.so "$STAGING/usr/lib/xorg/modules/drivers/"
+
+    # XKB data
+    mkdir -p "$STAGING/usr/share/X11"
+    cp -a "$X11_STAGING/usr/share/X11/xkb" "$STAGING/usr/share/X11/"
+
+    # Fonts
+    mkdir -p "$STAGING/usr/share/fonts/X11"
+    cp -a "$X11_STAGING/usr/share/fonts/X11/"* "$STAGING/usr/share/fonts/X11/"
+
+    # Fontconfig
+    cp -a "$X11_STAGING/etc/fonts" "$STAGING/etc/" 2>/dev/null || true
+
+    # Xorg config
+    mkdir -p "$STAGING/etc/X11"
+    cat > "$STAGING/etc/X11/xorg.conf" << 'XCONF'
+Section "ServerFlags"
+    Option "AllowEmptyInput" "true"
+EndSection
+
+Section "Module"
+    Load "fbdev"
+EndSection
+
+Section "Device"
+    Identifier "Card0"
+    Driver "fbdev"
+EndSection
+XCONF
+
+    # .xinitrc for xclock demo
+    mkdir -p "$STAGING/root"
+    cat > "$STAGING/root/.xinitrc" << 'XINITRC'
+#!/bin/sh
+exec xclock -geometry 400x400+50+50
+XINITRC
+    chmod +x "$STAGING/root/.xinitrc"
+
+    # /tmp needs to exist and be writable for X11 sockets
+    mkdir -p "$STAGING/tmp/.X11-unix"
+
+    # musl dynamic linker library search path config
+    # Xorg modules (libfbdevhw.so etc.) live in /usr/lib/xorg/modules/
+    # and are DT_NEEDED by drivers loaded via dlopen
+    cat > "$STAGING/etc/ld-musl-aarch64.path" << 'LDPATH'
+/lib
+/usr/lib
+/usr/lib/xorg/modules
+LDPATH
+
+    # Generate fonts.dir for the misc font directory
+    if [ -d "$STAGING/usr/share/fonts/X11/misc" ]; then
+        # Simple fonts.dir: just count the .pcf.gz files and list them
+        cd "$STAGING/usr/share/fonts/X11/misc"
+        FONT_COUNT=$(ls *.pcf.gz 2>/dev/null | wc -l | tr -d ' ')
+        echo "$FONT_COUNT" > fonts.dir
+        for f in *.pcf.gz; do
+            [ -f "$f" ] || continue
+            # Extract font name from filename (simplified)
+            basename="${f%.pcf.gz}"
+            echo "$f -misc-$basename-medium-r-normal--0-0-0-0-c-0-iso8859-1" >> fonts.dir
+        done
+        cd "$STAGING"
+        echo "    Generated fonts.dir ($FONT_COUNT fonts)"
+    fi
+
+    X11_SIZE=$(du -sh "$X11_STAGING" | cut -f1)
+    echo "    X11 files integrated ($X11_SIZE)"
+else
+    echo "==> X11 staging not found, skipping (run build-x11-aarch64.sh first)"
+fi
 
 echo "==> Packaging initramfs..."
 INITRAMFS="$INIT_DIR/initramfs.tar"

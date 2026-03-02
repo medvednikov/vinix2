@@ -498,7 +498,7 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 			stderr)
 	}
 
-	auxval, ld_path := elf.load(new_pagemap, prog, 0) or { return none }
+	mut auxval, ld_path := elf.load(new_pagemap, prog, 0) or { return none }
 
 	mut entry_point := unsafe { nil }
 
@@ -515,6 +515,7 @@ pub fn start_program(execve bool, dir &fs.VFSNode, path string, argv []string, e
 		}
 
 		entry_point = voidptr(ld_auxval.at_entry)
+		auxval.at_base = ld_auxval.at_base
 
 		unsafe { ld_path.free() }
 	}

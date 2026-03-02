@@ -34,6 +34,48 @@ fn syscall_vacant(gpr_state voidptr) (u64, u64) {
 	return u64(-1), errno.enosys
 }
 
+@[export: 'syscall_trace']
+pub fn syscall_trace(gpr_state voidptr) {
+	gpr := unsafe { &cpulocal.GPRState(gpr_state) }
+	uart.puts(c'SC[')
+	uart.put_dec(gpr.x8)
+	uart.puts(c'](0x')
+	uart.put_hex(gpr.x0)
+	uart.puts(c',0x')
+	uart.put_hex(gpr.x1)
+	uart.puts(c',0x')
+	uart.put_hex(gpr.x2)
+	uart.puts(c',0x')
+	uart.put_hex(gpr.x3)
+	uart.puts(c',0x')
+	uart.put_hex(gpr.x4)
+	uart.puts(c',0x')
+	uart.put_hex(gpr.x5)
+	uart.puts(c')')
+}
+
+@[export: 'syscall_trace_ret']
+pub fn syscall_trace_ret(ret u64, err u64) {
+	uart.puts(c' -> 0x')
+	uart.put_hex(ret)
+	if err != 0 {
+		uart.puts(c' E')
+		uart.put_dec(err)
+	}
+	uart.puts(c'\n')
+}
+
+// clock_getres: return 1ns resolution for all clocks.
+fn syscall_linux_clock_getres(_ voidptr, clk_id int, res u64) (u64, u64) {
+	if res != 0 {
+		unsafe {
+			*&i64(res) = 0         // tv_sec = 0
+			*&i64(res + 8) = 1     // tv_nsec = 1 (1ns resolution)
+		}
+	}
+	return 0, 0
+}
+
 // ── Wrapper / stub syscalls for Linux compatibility ──
 
 // Linux mmap passes prot and flags as separate args (x2, x3).
@@ -191,6 +233,160 @@ fn syscall_linux_fchmodat(_ voidptr, dirfd int, path charptr, mode u32, flags in
 	return 0, 0
 }
 
+// ── X11 / dynamic-linking syscall stubs ──
+
+// ftruncate: stub — pretend success (mostly used for tmpfiles).
+fn syscall_linux_ftruncate(_ voidptr, fd int, length i64) (u64, u64) {
+	return 0, 0
+}
+
+// pread64: read at offset without changing file position.
+fn syscall_linux_pread64(gpr_state voidptr, fdnum int, buf voidptr, count u64, offset i64) (u64, u64) {
+	// Save current position, seek to offset, read, seek back.
+	old_pos, err1 := fs.syscall_seek(gpr_state, fdnum, 0, 1) // SEEK_CUR
+	if err1 != 0 {
+		return old_pos, err1
+	}
+	_, err2 := fs.syscall_seek(gpr_state, fdnum, offset, 0) // SEEK_SET
+	if err2 != 0 {
+		return errno.err, err2
+	}
+	ret, err3 := fs.syscall_read(gpr_state, fdnum, buf, count)
+	// Restore position regardless of read result
+	fs.syscall_seek(gpr_state, fdnum, i64(old_pos), 0) // SEEK_SET
+	return ret, err3
+}
+
+// pwrite64: write at offset without changing file position.
+fn syscall_linux_pwrite64(gpr_state voidptr, fdnum int, buf voidptr, count u64, offset i64) (u64, u64) {
+	old_pos, err1 := fs.syscall_seek(gpr_state, fdnum, 0, 1)
+	if err1 != 0 {
+		return old_pos, err1
+	}
+	_, err2 := fs.syscall_seek(gpr_state, fdnum, offset, 0)
+	if err2 != 0 {
+		return errno.err, err2
+	}
+	ret, err3 := fs.syscall_write(gpr_state, fdnum, buf, count)
+	fs.syscall_seek(gpr_state, fdnum, i64(old_pos), 0)
+	return ret, err3
+}
+
+// utimensat: stub — timestamps not tracked.
+fn syscall_linux_utimensat(_ voidptr, dirfd int, path charptr, times u64, flags int) (u64, u64) {
+	return 0, 0
+}
+
+// setitimer / getitimer: stub — timers not implemented yet.
+fn syscall_linux_setitimer(_ voidptr, which int, new_value u64, old_value u64) (u64, u64) {
+	if old_value != 0 {
+		unsafe { C.memset(voidptr(old_value), 0, 32) } // sizeof(struct itimerval)
+	}
+	return 0, 0
+}
+
+fn syscall_linux_getitimer(_ voidptr, which int, curr_value u64) (u64, u64) {
+	if curr_value != 0 {
+		unsafe { C.memset(voidptr(curr_value), 0, 32) }
+	}
+	return 0, 0
+}
+
+// setpgid / getpgid: stubs — process groups not fully implemented.
+fn syscall_linux_setpgid(_ voidptr, pid int, pgid int) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_getpgid(_ voidptr, pid int) (u64, u64) {
+	current := proc.current_thread()
+	return u64(current.process.pid), 0
+}
+
+// prctl: stub — return success for most operations.
+fn syscall_linux_prctl(_ voidptr, option int, arg2 u64, arg3 u64, arg4 u64, arg5 u64) (u64, u64) {
+	return 0, 0
+}
+
+// getsockname: return local socket address.
+fn syscall_linux_getsockname(_ voidptr, fdnum int, _addr voidptr, addrlen voidptr) (u64, u64) {
+	mut fd := file.fd_from_fdnum(unsafe { nil }, fdnum) or { return errno.err, errno.get() }
+	defer { fd.unref() }
+	// Return a minimal AF_UNIX sockaddr
+	alen := unsafe { *&u32(addrlen) }
+	if alen >= 2 {
+		unsafe { *&u16(_addr) = 1 } // AF_UNIX
+	}
+	if alen > 2 {
+		unsafe { C.memset(voidptr(u64(_addr) + 2), 0, u64(alen) - 2) }
+	}
+	return 0, 0
+}
+
+// setsockopt / getsockopt: stubs — return success.
+fn syscall_linux_setsockopt(_ voidptr, fd int, level int, optname int, optval voidptr, optlen u32) (u64, u64) {
+	return 0, 0
+}
+
+fn syscall_linux_getsockopt(_ voidptr, fd int, level int, optname int, optval voidptr, optlen voidptr) (u64, u64) {
+	// For SO_ERROR and similar, return 0
+	if optval != unsafe { nil } && optlen != unsafe { nil } {
+		len := unsafe { *&u32(optlen) }
+		if len >= 4 {
+			unsafe { *&int(optval) = 0 }
+			unsafe { *&u32(optlen) = 4 }
+		}
+	}
+	return 0, 0
+}
+
+// shutdown: stub — just return success.
+fn syscall_linux_shutdown(_ voidptr, fd int, how int) (u64, u64) {
+	return 0, 0
+}
+
+// sendmsg: write iovec data to socket (no ancillary data support).
+fn syscall_linux_sendmsg(gpr_state voidptr, fdnum int, msg_ptr u64, flags int) (u64, u64) {
+	// struct msghdr layout (aarch64):
+	//   0: msg_name (8)
+	//   8: msg_namelen (4) + pad(4)
+	//  16: msg_iov (8)
+	//  24: msg_iovlen (8)
+	//  32: msg_control (8)
+	//  40: msg_controllen (8)
+	//  48: msg_flags (4)
+	iov_ptr := unsafe { *&u64(msg_ptr + 16) }
+	iovcnt := unsafe { *&u64(msg_ptr + 24) }
+
+	mut total := u64(0)
+	for i := u64(0); i < iovcnt; i++ {
+		entry := iov_ptr + i * 16
+		iov_base := unsafe { *&u64(entry) }
+		iov_len := unsafe { *&u64(entry + 8) }
+		if iov_len == 0 {
+			continue
+		}
+		ret, err := fs.syscall_write(gpr_state, fdnum, voidptr(iov_base), iov_len)
+		if err != 0 {
+			if total > 0 {
+				return total, 0
+			}
+			return ret, err
+		}
+		total += ret
+	}
+	return total, 0
+}
+
+// sendto: for SOCK_STREAM, just write the data.
+fn syscall_linux_sendto(gpr_state voidptr, fdnum int, buf voidptr, len u64, flags int, dest_addr voidptr, addrlen u32) (u64, u64) {
+	return fs.syscall_write(gpr_state, fdnum, buf, len)
+}
+
+// recvfrom: for SOCK_STREAM, just read the data.
+fn syscall_linux_recvfrom(gpr_state voidptr, fdnum int, buf voidptr, len u64, flags int, src_addr voidptr, addrlen voidptr) (u64, u64) {
+	return fs.syscall_read(gpr_state, fdnum, buf, len)
+}
+
 fn syscall_linux_getuid(_ voidptr) (u64, u64) {
 	return 0, 0
 }
@@ -222,9 +418,24 @@ fn syscall_linux_set_robust_list(_ voidptr, head u64, len u64) (u64, u64) {
 
 fn syscall_linux_prlimit64(_ voidptr, pid int, resource int, new_rlim u64, old_rlim u64) (u64, u64) {
 	if old_rlim != 0 {
+		// Return sensible default limits. RLIMIT_NOFILE (7) must return a
+		// reasonable integer, not RLIM_INFINITY — xtrans casts rlim_cur to
+		// int and compares fd >= limit, so infinity → -1 which breaks.
+		mut soft := u64(1024)
+		mut hard := u64(1048576)
+		match resource {
+			7 { // RLIMIT_NOFILE
+				soft = 1024
+				hard = 1048576
+			}
+			else {
+				soft = 0xffffffffffffffff
+				hard = 0xffffffffffffffff
+			}
+		}
 		unsafe {
-			*&u64(old_rlim) = 0xffffffffffffffff
-			*&u64(old_rlim + 8) = 0xffffffffffffffff
+			*&u64(old_rlim) = soft
+			*&u64(old_rlim + 8) = hard
 		}
 	}
 	return 0, 0
@@ -361,6 +572,7 @@ pub fn init_syscall_table() {
 	syscall_table[99] = voidptr(syscall_linux_set_robust_list) // __NR_set_robust_list
 	syscall_table[101] = voidptr(sys.syscall_nanosleep) // __NR_nanosleep
 	syscall_table[113] = voidptr(sys.syscall_clock_get) // __NR_clock_gettime
+	syscall_table[114] = voidptr(syscall_linux_clock_getres) // __NR_clock_getres
 	syscall_table[124] = voidptr(syscall_linux_sched_yield) // __NR_sched_yield
 	syscall_table[129] = voidptr(userland.syscall_kill) // __NR_kill
 	syscall_table[134] = voidptr(userland.syscall_sigaction) // __NR_rt_sigaction
@@ -378,8 +590,22 @@ pub fn init_syscall_table() {
 	syscall_table[179] = voidptr(syscall_linux_sysinfo) // __NR_sysinfo
 
 	// Resource / file locking
+	// epoll
+	syscall_table[20] = voidptr(file.syscall_epoll_create1) // __NR_epoll_create1
+	syscall_table[21] = voidptr(file.syscall_epoll_ctl) // __NR_epoll_ctl
+	syscall_table[22] = voidptr(file.syscall_epoll_pwait) // __NR_epoll_pwait
+
 	syscall_table[32] = voidptr(syscall_linux_flock) // __NR_flock
+	syscall_table[46] = voidptr(syscall_linux_ftruncate) // __NR_ftruncate
+	syscall_table[67] = voidptr(syscall_linux_pread64) // __NR_pread64
+	syscall_table[68] = voidptr(syscall_linux_pwrite64) // __NR_pwrite64
+	syscall_table[88] = voidptr(syscall_linux_utimensat) // __NR_utimensat
+	syscall_table[103] = voidptr(syscall_linux_setitimer) // __NR_setitimer
+	syscall_table[104] = voidptr(syscall_linux_getitimer) // __NR_getitimer
+	syscall_table[154] = voidptr(syscall_linux_setpgid) // __NR_setpgid
+	syscall_table[155] = voidptr(syscall_linux_getpgid) // __NR_getpgid
 	syscall_table[165] = voidptr(syscall_linux_getrusage) // __NR_getrusage
+	syscall_table[167] = voidptr(syscall_linux_prctl) // __NR_prctl
 
 	// Sockets
 	syscall_table[198] = voidptr(socket.syscall_socket) // __NR_socket
@@ -388,7 +614,14 @@ pub fn init_syscall_table() {
 	syscall_table[201] = voidptr(socket.syscall_listen) // __NR_listen
 	syscall_table[202] = voidptr(socket.syscall_accept) // __NR_accept
 	syscall_table[203] = voidptr(socket.syscall_connect) // __NR_connect
+	syscall_table[204] = voidptr(syscall_linux_getsockname) // __NR_getsockname
 	syscall_table[205] = voidptr(socket.syscall_getpeername) // __NR_getpeername
+	syscall_table[206] = voidptr(syscall_linux_sendto) // __NR_sendto
+	syscall_table[207] = voidptr(syscall_linux_recvfrom) // __NR_recvfrom
+	syscall_table[208] = voidptr(syscall_linux_setsockopt) // __NR_setsockopt
+	syscall_table[209] = voidptr(syscall_linux_getsockopt) // __NR_getsockopt
+	syscall_table[210] = voidptr(syscall_linux_shutdown) // __NR_shutdown
+	syscall_table[211] = voidptr(syscall_linux_sendmsg) // __NR_sendmsg
 	syscall_table[212] = voidptr(socket.syscall_recvmsg) // __NR_recvmsg
 
 	// Memory

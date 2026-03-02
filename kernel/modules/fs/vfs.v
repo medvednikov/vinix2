@@ -849,8 +849,8 @@ pub fn syscall_fchmod(_ voidptr, fdnum int, mode u32) (u64, u64) {
 		fd.unref()
 	}
 
-	// XXX this wont work for !tmpfs, fix that
-	fd.handle.resource.stat.mode = mode
+	// Preserve file type bits (upper 4 bits), only change permission bits
+	fd.handle.resource.stat.mode = (fd.handle.resource.stat.mode & stat.ifmt) | (mode & ~u32(stat.ifmt))
 	return 0, 0
 }
 

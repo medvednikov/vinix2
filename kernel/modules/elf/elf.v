@@ -109,24 +109,12 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 		return error('elf: Unsupported ELF file')
 	}
 
-	mut slide := u64(0)
-	if header.@type == et_dyn {
-		// Only apply a slide when loading the dynamic linker (base != 0).
-		// For the main executable, load at its link-time base (vaddr 0)
-		// to avoid needing relocation processing. Static PIE binaries
-		// from musl.cc lack self-relocation code (rcrt1.o) so they
-		// MUST be loaded at their link-time addresses.
-		if base != 0 {
-			slide = 0x400000
-		}
-	}
-
 	mut auxval := Auxval{
-		at_entry: base + header.entry + slide
+		at_entry: base + header.entry
 		at_phdr:  0
 		at_phent: sizeof(ProgramHdr)
 		at_phnum: header.ph_num
-		at_base:  if slide != 0 { base + slide } else { u64(0) }
+		at_base:  if base != 0 { base } else { u64(0) }
 	}
 
 	mut ld_path := ''
@@ -148,7 +136,7 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 				unsafe { free(p) }
 			}
 			pt_phdr {
-				auxval.at_phdr = base + phdr.p_vaddr + slide
+				auxval.at_phdr = base + phdr.p_vaddr
 			}
 			else {}
 		}
@@ -161,7 +149,7 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 		// (vaddr - file_offset), matching Linux's load_addr computation.
 		// Needed for AT_PHDR fallback when no PT_PHDR segment exists.
 		if !load_addr_set {
-			load_addr = base + phdr.p_vaddr + slide - phdr.p_offset
+			load_addr = base + phdr.p_vaddr - phdr.p_offset
 			load_addr_set = true
 		}
 
@@ -179,7 +167,7 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 			0
 		}
 
-		virt := lib.align_down(base + phdr.p_vaddr + slide, page_size)
+		virt := lib.align_down(base + phdr.p_vaddr, page_size)
 		phys := u64(addr)
 
 		mmap.map_range(mut pagemap, virt, phys, page_count * page_size, pf, mmap.map_anonymous) or {

@@ -252,6 +252,18 @@ handle_svc:
     ldp x3, x4, [sp, #16]     // original x2 -> x3, original x3 -> x4
     ldp x5, x6, [sp, #32]     // original x4 -> x5, original x5 -> x6
     mov x0, sp                 // first C arg = GPRState pointer
+
+    // Trace syscall entry
+    stp x9, x30, [sp, #-16]!
+    bl syscall_trace
+    ldp x9, x30, [sp], #16
+
+    // Reload args (trace clobbered them)
+    ldp x1, x2, [sp, #0]
+    ldp x3, x4, [sp, #16]
+    ldp x5, x6, [sp, #32]
+    mov x0, sp
+
     // Bounds check syscall number (Linux aarch64 numbers, max 300)
     cmp x9, #300
     b.ge .svc_invalid
@@ -260,6 +272,12 @@ handle_svc:
     add x10, x10, :lo12:syscall_table
     ldr x10, [x10, x9, lsl #3]
     blr x10
+
+    // Trace syscall return
+    stp x0, x1, [sp, #-16]!
+    bl syscall_trace_ret
+    ldp x0, x1, [sp], #16
+
     // Convert Vinix (result, errno) to Linux ABI: x0 = result or -errno.
     // Linux aarch64 preserves x1-x7 across syscalls. We must NOT clobber
     // x1 in the saved frame -- musl keeps live pointers in x1 across syscalls.

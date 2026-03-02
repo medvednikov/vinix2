@@ -29,6 +29,8 @@ import gpu.dcp
 import syscall as _
 import syscall.table
 import dev.console
+import dev.fbdev
+import dev.fbdev.simple
 import dev.streams
 import time
 import userland
@@ -83,6 +85,10 @@ fn kmain_thread() {
 
 	streams.initialise()
 	print('kmain_thread: streams done\n')
+
+	fbdev.initialise()
+	fbdev.register_driver(simple.get_driver())
+	print('kmain_thread: fbdev done\n')
 
 	console.initialise()
 	print('kmain_thread: console done\n')

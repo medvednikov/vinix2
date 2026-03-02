@@ -68,6 +68,31 @@ fn fault_handler(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState) {
 	uart.puts(c'  sp=0x')
 	uart_put_hex(gpr_state.sp)
 	uart.puts(c'\n')
+	// If crash is at unrelocated PLT[0] of fbdev_drv.so (file vaddr 0x13880),
+	// compute library base from LR and dump .got.plt entries.
+	// LR points to return address (bl insn + 4). bl is at file vaddr 0x12878,
+	// so return addr at file vaddr 0x1287c. base = LR - 0x1287c.
+	if gpr_state.pc == 0x13880 {
+		base := gpr_state.x30 - u64(0x1287c)
+		uart.puts(c'fbdev_drv.so base=0x')
+		uart_put_hex(base)
+		uart.puts(c'\n')
+		// .got.plt starts at file vaddr 0x340b8, first 3 entries are reserved
+		// JUMP_SLOT entries start at 0x340d0
+		// xf86AddDriver is at offset 0x34120
+		uart.puts(c'GOT entries (reading user-space via TTBR0):\n')
+		for gi := u64(0); gi < 16; gi++ {
+			got_addr := base + u64(0x340d0) + gi * 8
+			val := unsafe { *&u64(got_addr) }
+			uart.puts(c'  GOT[')
+			uart_put_hex(gi)
+			uart.puts(c'] @ 0x')
+			uart_put_hex(got_addr)
+			uart.puts(c' = 0x')
+			uart_put_hex(val)
+			uart.puts(c'\n')
+		}
+	}
 	for {}
 }
 
