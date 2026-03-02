@@ -260,8 +260,13 @@ handle_svc:
     add x10, x10, :lo12:syscall_table
     ldr x10, [x10, x9, lsl #3]
     blr x10
-    // Store return values (x0=result, x1=errno) to saved frame x0, x1 positions
-    stp x0, x1, [sp, #0]
+    // Convert Vinix (result, errno) to Linux ABI: x0 = result or -errno.
+    // Linux aarch64 preserves x1-x7 across syscalls. We must NOT clobber
+    // x1 in the saved frame -- musl keeps live pointers in x1 across syscalls.
+    cbz x1, .svc_no_err
+    neg x0, x1                 // x0 = -errno
+.svc_no_err:
+    str x0, [sp, #0]          // Only store x0, preserve original x1
     // Check for pending signals before returning to userspace
     mov x0, sp
     bl syscall__leave
@@ -269,9 +274,8 @@ handle_svc:
     RESTORE_REGS_TO_EL0
 
 .svc_invalid:
-    mov x0, #-1                // return -1
-    mov x1, #38                // ENOSYS
-    stp x0, x1, [sp, #0]
+    movn x0, #37               // x0 = -38 = -ENOSYS
+    str x0, [sp, #0]
     HVF_SYNC_BARRIER
     RESTORE_REGS_TO_EL0
 

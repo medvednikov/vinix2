@@ -410,6 +410,15 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 	}
 
 	if want_elf == true {
+		if auxval != unsafe { nil } {
+			uart.puts(c'ELF auxval: base=0x')
+			uart.put_hex(auxval.at_base)
+			uart.puts(c' phdr=0x')
+			uart.put_hex(auxval.at_phdr)
+			uart.puts(c' entry=0x')
+			uart.put_hex(auxval.at_entry)
+			uart.putc(`\n`)
+		}
 		unsafe {
 			stack_top := stack
 			mut orig_stack_vma := stack_vma
@@ -476,6 +485,9 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 			stack = &stack[-2]
 			stack[0] = elf.at_phnum
 			stack[1] = auxval.at_phnum
+			stack = &stack[-2]
+			stack[0] = elf.at_base
+			stack[1] = auxval.at_base
 
 			stack[-1] = 0
 			stack = &stack[-1]

@@ -391,9 +391,10 @@ pub fn unlink(parent &VFSNode, name string, remove_dir bool) ? {
 
 pub fn create(parent &VFSNode, name string, mode u32) ?&VFSNode {
 	vfs_lock.acquire()
-	ret := internal_create(parent, name, mode)?
-	vfs_lock.release()
-	return ret
+	defer {
+		vfs_lock.release()
+	}
+	return internal_create(parent, name, mode)
 }
 
 pub fn internal_create(parent &VFSNode, name string, mode u32) ?&VFSNode {

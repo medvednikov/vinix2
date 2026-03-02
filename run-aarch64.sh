@@ -69,7 +69,7 @@ fi
 # ── Create/update boot disk (fast: only mcopy the kernel) ──
 if [ ! -f "$BOOT_DISK" ]; then
     echo "==> Creating boot disk image (one-time)..."
-    dd if=/dev/zero of="$BOOT_DISK" bs=1m count=64 2>/dev/null
+    dd if=/dev/zero of="$BOOT_DISK" bs=1m count=512 2>/dev/null
     mformat -F -i "$BOOT_DISK" ::
     mmd -i "$BOOT_DISK" ::/EFI
     mmd -i "$BOOT_DISK" ::/EFI/BOOT
@@ -131,7 +131,7 @@ fi
 exec qemu-system-aarch64 \
     -machine virt,gic-version=3 \
     $ACCEL_FLAGS \
-    -m 512 \
+    -m 2048 \
     -smp 2 \
     -drive if=pflash,format=raw,readonly=on,file="$OVMF" \
     -drive if=pflash,format=raw,file="$OVMF_VARS" \

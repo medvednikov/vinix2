@@ -156,6 +156,41 @@ fn syscall_linux_gettid(_ voidptr) (u64, u64) {
 	return u64(current.tid), 0
 }
 
+// sysinfo: return basic system info (stub with 2GB RAM, 1 CPU)
+fn syscall_linux_sysinfo(_ voidptr, info voidptr) (u64, u64) {
+	if info != unsafe { nil } {
+		unsafe {
+			C.memset(info, 0, 112) // sizeof(struct sysinfo) = 112 on aarch64
+			mut p := &u64(info)
+			p[0] = 0 // uptime
+			p[1] = 0 // loads[0]
+			p[2] = 0 // loads[1]
+			p[3] = 0 // loads[2]
+			p[4] = u64(2) * 1024 * 1024 * 1024 // totalram (2GB)
+			p[5] = u64(1) * 1024 * 1024 * 1024 // freeram (1GB)
+		}
+	}
+	return 0, 0
+}
+
+// getrusage: stub — zero out the rusage struct.
+fn syscall_linux_getrusage(_ voidptr, who int, usage u64) (u64, u64) {
+	if usage != 0 {
+		unsafe { C.memset(voidptr(usage), 0, 144) } // sizeof(struct rusage) = 144 on aarch64
+	}
+	return 0, 0
+}
+
+// flock: stub — pretend it works.
+fn syscall_linux_flock(_ voidptr, fd int, operation int) (u64, u64) {
+	return 0, 0
+}
+
+// fchmodat: stub — return success (permissions are ignored on tmpfs).
+fn syscall_linux_fchmodat(_ voidptr, dirfd int, path charptr, mode u32, flags int) (u64, u64) {
+	return 0, 0
+}
+
 fn syscall_linux_getuid(_ voidptr) (u64, u64) {
 	return 0, 0
 }
@@ -301,7 +336,8 @@ pub fn init_syscall_table() {
 	syscall_table[40] = voidptr(fs.syscall_mount) // __NR_mount
 	syscall_table[48] = voidptr(fs.syscall_faccessat) // __NR_faccessat
 	syscall_table[49] = voidptr(fs.syscall_chdir) // __NR_chdir
-	syscall_table[52] = voidptr(fs.syscall_fchmod) // __NR_fchmodat
+	syscall_table[52] = voidptr(fs.syscall_fchmod) // __NR_fchmod
+	syscall_table[53] = voidptr(syscall_linux_fchmodat) // __NR_fchmodat
 	syscall_table[56] = voidptr(fs.syscall_openat) // __NR_openat
 	syscall_table[57] = voidptr(fs.syscall_close) // __NR_close
 	syscall_table[59] = voidptr(pipe.syscall_pipe) // __NR_pipe2
@@ -339,6 +375,11 @@ pub fn init_syscall_table() {
 	syscall_table[176] = voidptr(syscall_linux_getgid) // __NR_getgid
 	syscall_table[177] = voidptr(syscall_linux_getegid) // __NR_getegid
 	syscall_table[178] = voidptr(syscall_linux_gettid) // __NR_gettid
+	syscall_table[179] = voidptr(syscall_linux_sysinfo) // __NR_sysinfo
+
+	// Resource / file locking
+	syscall_table[32] = voidptr(syscall_linux_flock) // __NR_flock
+	syscall_table[165] = voidptr(syscall_linux_getrusage) // __NR_getrusage
 
 	// Sockets
 	syscall_table[198] = voidptr(socket.syscall_socket) // __NR_socket

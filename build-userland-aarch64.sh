@@ -1,5 +1,5 @@
 #!/bin/bash
-# Cross-compile musl + busybox for aarch64 Vinix on macOS
+# Cross-compile musl + busybox + GCC toolchain for aarch64 Vinix on macOS
 # Produces: build-support/init-aarch64/initramfs.tar
 set -e
 
@@ -257,7 +257,96 @@ fi
 echo "==> Verifying busybox binary..."
 file "$STAGING/bin/busybox"
 
-# ── Step 5: Build init (small ELF that execs /bin/sh) ──
+# ── Step 5: Download and strip GCC toolchain ──
+GCC_TC_DIR="$BUILD_DIR/aarch64-linux-musl-native"
+GCC_TC_STAGING="$STAGING/aarch64-linux-musl-native"
+
+if [ ! -d "$GCC_TC_STAGING/bin" ]; then
+    echo "==> Setting up GCC toolchain..."
+
+    # Download pre-built static toolchain from musl.cc
+    cd "$BUILD_DIR"
+    if [ ! -d "aarch64-linux-musl-native" ]; then
+        if [ ! -f "aarch64-linux-musl-native.tgz" ]; then
+            echo "    Downloading aarch64-linux-musl-native.tgz (85MB)..."
+            curl -LO "https://musl.cc/aarch64-linux-musl-native.tgz"
+        fi
+        echo "    Extracting toolchain..."
+        tar xf "aarch64-linux-musl-native.tgz"
+    fi
+
+    # Detect GCC version inside the toolchain
+    GCC_VER=$(ls "$GCC_TC_DIR/lib/gcc/aarch64-linux-musl/" | head -1)
+    echo "    GCC version: $GCC_VER"
+
+    # Copy to staging, stripping non-essential files
+    echo "    Stripping toolchain to C-only essentials..."
+    mkdir -p "$GCC_TC_STAGING/bin"
+    mkdir -p "$GCC_TC_STAGING/lib/gcc/aarch64-linux-musl/$GCC_VER/include"
+    mkdir -p "$GCC_TC_STAGING/libexec/gcc/aarch64-linux-musl/$GCC_VER"
+    mkdir -p "$GCC_TC_STAGING/include"
+
+    # Binaries: gcc driver + binutils essentials
+    for bin in gcc as ld ld.bfd ar ranlib nm strip objdump readelf; do
+        [ -f "$GCC_TC_DIR/bin/$bin" ] && cp "$GCC_TC_DIR/bin/$bin" "$GCC_TC_STAGING/bin/"
+    done
+    # cc symlink
+    ln -sf gcc "$GCC_TC_STAGING/bin/cc"
+
+    # GCC compiler proper (cc1, collect2)
+    for f in cc1 collect2 lto-wrapper; do
+        [ -f "$GCC_TC_DIR/libexec/gcc/aarch64-linux-musl/$GCC_VER/$f" ] && \
+            cp "$GCC_TC_DIR/libexec/gcc/aarch64-linux-musl/$GCC_VER/$f" \
+               "$GCC_TC_STAGING/libexec/gcc/aarch64-linux-musl/$GCC_VER/"
+    done
+    # liblto_plugin if present
+    cp "$GCC_TC_DIR/libexec/gcc/aarch64-linux-musl/$GCC_VER"/liblto_plugin.so* \
+       "$GCC_TC_STAGING/libexec/gcc/aarch64-linux-musl/$GCC_VER/" 2>/dev/null || true
+
+    # GCC internal headers (stddef.h, stdarg.h, stdbool.h, etc.)
+    cp -r "$GCC_TC_DIR/lib/gcc/aarch64-linux-musl/$GCC_VER/include/"* \
+       "$GCC_TC_STAGING/lib/gcc/aarch64-linux-musl/$GCC_VER/include/"
+
+    # GCC runtime libraries and CRT files
+    cp "$GCC_TC_DIR/lib/gcc/aarch64-linux-musl/$GCC_VER"/libgcc.a \
+       "$GCC_TC_STAGING/lib/gcc/aarch64-linux-musl/$GCC_VER/" 2>/dev/null || true
+    cp "$GCC_TC_DIR/lib/gcc/aarch64-linux-musl/$GCC_VER"/libgcc_eh.a \
+       "$GCC_TC_STAGING/lib/gcc/aarch64-linux-musl/$GCC_VER/" 2>/dev/null || true
+    cp "$GCC_TC_DIR/lib/gcc/aarch64-linux-musl/$GCC_VER"/crt*.o \
+       "$GCC_TC_STAGING/lib/gcc/aarch64-linux-musl/$GCC_VER/" 2>/dev/null || true
+
+    # musl C library (static) and CRT files
+    for f in libc.a libm.a libpthread.a librt.a libdl.a libcrypt.a libresolv.a libutil.a; do
+        [ -f "$GCC_TC_DIR/lib/$f" ] && cp "$GCC_TC_DIR/lib/$f" "$GCC_TC_STAGING/lib/"
+    done
+    # CRT files: crt1.o, crti.o, crtn.o, rcrt1.o (static PIE), Scrt1.o (shared PIE)
+    for f in crt1.o crti.o crtn.o rcrt1.o Scrt1.o; do
+        [ -f "$GCC_TC_DIR/lib/$f" ] && cp "$GCC_TC_DIR/lib/$f" "$GCC_TC_STAGING/lib/"
+    done
+
+    # musl + Linux headers (strip C++ headers — not needed and paths too long for ustar tar)
+    cp -r "$GCC_TC_DIR/include/"* "$GCC_TC_STAGING/include/"
+    rm -rf "$GCC_TC_STAGING/include/c++"
+
+    # GCC searches for system headers at:
+    #   <sysroot>/aarch64-linux-musl/include  (primary)
+    #   <sysroot>/usr/include                  (fallback)
+    # Copy headers there (real copies, not symlinks — avoids VFS edge cases)
+    mkdir -p "$GCC_TC_STAGING/aarch64-linux-musl"
+    cp -r "$GCC_TC_STAGING/include" "$GCC_TC_STAGING/aarch64-linux-musl/include"
+    mkdir -p "$GCC_TC_STAGING/usr"
+    cp -r "$GCC_TC_STAGING/include" "$GCC_TC_STAGING/usr/include"
+
+    # Report sizes
+    TC_SIZE=$(du -sh "$GCC_TC_STAGING" | cut -f1)
+    echo "    Stripped toolchain size: $TC_SIZE"
+    echo "    Toolchain installed to initramfs at /aarch64-linux-musl-native/"
+else
+    echo "==> GCC toolchain already staged, skipping"
+fi
+
+# ── Step 6: Build init (small ELF that execs /bin/sh) ──
+# (init just execs /bin/sh with proper environment)
 echo "==> Building init..."
 
 cat > "$BUILD_DIR/init.c" << 'INIT_EOF'
@@ -295,7 +384,7 @@ void _start(void) {
 
     char *argv[] = {"/bin/sh", (char *)0};
     char *envp[] = {
-        "PATH=/bin:/sbin:/usr/bin:/usr/sbin",
+        "PATH=/aarch64-linux-musl-native/bin:/bin:/sbin:/usr/bin:/usr/sbin",
         "HOME=/",
         "TERM=linux",
         "PS1=vinix# ",
@@ -318,7 +407,7 @@ ld.lld -m aarch64elf --nostdlib -static \
 
 echo "    init binary built"
 
-# ── Step 6: Create filesystem and package initramfs ──
+# ── Step 7: Create filesystem and package initramfs ──
 echo "==> Setting up filesystem..."
 mkdir -p "$STAGING"/{dev,proc,sys,tmp,etc,var,root}
 
@@ -333,10 +422,19 @@ EOF
 echo "vinix" > "$STAGING/etc/hostname"
 
 cat > "$STAGING/etc/profile" << 'EOF'
-export PATH=/bin:/sbin:/usr/bin:/usr/sbin
+export PATH=/aarch64-linux-musl-native/bin:/bin:/sbin:/usr/bin:/usr/sbin
 export HOME=/root
 export TERM=linux
 export PS1='vinix# '
+EOF
+
+# Add test hello.c
+cat > "$STAGING/root/hello.c" << 'EOF'
+#include <stdio.h>
+int main(void) {
+    printf("Hello from GCC on Vinix!\n");
+    return 0;
+}
 EOF
 
 echo "==> Packaging initramfs..."

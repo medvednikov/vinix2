@@ -11,6 +11,7 @@ pub mut:
 	at_phdr  u64
 	at_phent u64
 	at_phnum u64
+	at_base  u64
 }
 
 pub const et_dyn = 0x03
@@ -24,6 +25,7 @@ pub const at_uid = 11
 pub const at_euid = 12
 pub const at_gid = 13
 pub const at_egid = 14
+pub const at_base = 7
 pub const at_secure = 23
 pub const at_random = 25
 
@@ -109,7 +111,14 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 
 	mut slide := u64(0)
 	if header.@type == et_dyn {
-		slide = 0x400000
+		// Only apply a slide when loading the dynamic linker (base != 0).
+		// For the main executable, load at its link-time base (vaddr 0)
+		// to avoid needing relocation processing. Static PIE binaries
+		// from musl.cc lack self-relocation code (rcrt1.o) so they
+		// MUST be loaded at their link-time addresses.
+		if base != 0 {
+			slide = 0x400000
+		}
 	}
 
 	mut auxval := Auxval{
@@ -117,9 +126,12 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 		at_phdr:  0
 		at_phent: sizeof(ProgramHdr)
 		at_phnum: header.ph_num
+		at_base:  if slide != 0 { base + slide } else { u64(0) }
 	}
 
 	mut ld_path := ''
+	mut load_addr := u64(0)
+	mut load_addr_set := false
 
 	for i := u64(0); i < header.ph_num; i++ {
 		mut phdr := &ProgramHdr{}
@@ -143,6 +155,14 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 
 		if phdr.p_type != pt_load {
 			continue
+		}
+
+		// Track the first LOAD segment's effective base address
+		// (vaddr - file_offset), matching Linux's load_addr computation.
+		// Needed for AT_PHDR fallback when no PT_PHDR segment exists.
+		if !load_addr_set {
+			load_addr = base + phdr.p_vaddr + slide - phdr.p_offset
+			load_addr_set = true
 		}
 
 		misalign := phdr.p_vaddr & (page_size - 1)
@@ -169,6 +189,13 @@ pub fn load(_pagemap &memory.Pagemap, _res &resource.Resource, base u64) !(Auxva
 		buf := unsafe { byteptr(addr) + misalign + higher_half }
 
 		res.read(0, buf, phdr.p_offset, phdr.p_filesz) or { return error('') }
+	}
+
+	// If no PT_PHDR segment was found, compute AT_PHDR from the first
+	// LOAD segment's base (like Linux's binfmt_elf.c). This works for both
+	// PIE (vaddr 0) and EXEC (vaddr 0x400000+) binaries.
+	if auxval.at_phdr == 0 {
+		auxval.at_phdr = load_addr + header.phoff
 	}
 
 	return auxval, ld_path
