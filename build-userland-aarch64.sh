@@ -524,6 +524,22 @@ XINITRC
     # /tmp needs to exist and be writable for X11 sockets
     mkdir -p "$STAGING/tmp/.X11-unix"
 
+    # /var/lib/xkb needed for XKB compiled keymaps
+    mkdir -p "$STAGING/var/lib/xkb"
+
+    # mcookie replacement (startx needs it for xauth)
+    # Generates a 32-char hex string using PID and busybox date as entropy.
+    # Doesn't need /dev/urandom (which Vinix lacks).
+    cat > "$STAGING/usr/bin/mcookie" << 'MCOOKIE'
+#!/bin/sh
+a=$$
+b=$(date +%s%N 2>/dev/null || echo $((a * 6364136223846793005 + 1)))
+c=$((a * 2654435761))
+d=$((b * 2246822519))
+printf '%08x%08x%08x%08x\n' "$((c & 0xffffffff))" "$((d & 0xffffffff))" "$((a & 0xffffffff))" "$((b & 0xffffffff))"
+MCOOKIE
+    chmod +x "$STAGING/usr/bin/mcookie"
+
     # musl dynamic linker library search path config
     # Xorg modules (libfbdevhw.so etc.) live in /usr/lib/xorg/modules/
     # and are DT_NEEDED by drivers loaded via dlopen
@@ -533,20 +549,34 @@ XINITRC
 /usr/lib/xorg/modules
 LDPATH
 
-    # Generate fonts.dir for the misc font directory
+    # Generate fonts.dir for the misc font directory.
+    # Prefer the Docker-generated fonts.dir (has correct XLFD names from mkfontdir).
+    # Fall back to a simplified generator if Docker version not available.
     if [ -d "$STAGING/usr/share/fonts/X11/misc" ]; then
-        # Simple fonts.dir: just count the .pcf.gz files and list them
-        cd "$STAGING/usr/share/fonts/X11/misc"
-        FONT_COUNT=$(ls *.pcf.gz 2>/dev/null | wc -l | tr -d ' ')
-        echo "$FONT_COUNT" > fonts.dir
-        for f in *.pcf.gz; do
-            [ -f "$f" ] || continue
-            # Extract font name from filename (simplified)
-            basename="${f%.pcf.gz}"
-            echo "$f -misc-$basename-medium-r-normal--0-0-0-0-c-0-iso8859-1" >> fonts.dir
-        done
-        cd "$STAGING"
-        echo "    Generated fonts.dir ($FONT_COUNT fonts)"
+        FONT_DIR="$STAGING/usr/share/fonts/X11/misc"
+        if [ -f "$FONT_DIR/fonts.dir" ] && [ "$(head -1 "$FONT_DIR/fonts.dir")" -gt 10 ] 2>/dev/null; then
+            FONT_COUNT=$(head -1 "$FONT_DIR/fonts.dir")
+            echo "    Using existing fonts.dir ($FONT_COUNT fonts)"
+        else
+            cd "$FONT_DIR"
+            FONT_COUNT=$(ls *.pcf.gz 2>/dev/null | wc -l | tr -d ' ')
+            echo "$FONT_COUNT" > fonts.dir
+            for f in *.pcf.gz; do
+                [ -f "$f" ] || continue
+                basename="${f%.pcf.gz}"
+                echo "$f -misc-$basename-medium-r-normal--0-0-0-0-c-0-iso8859-1" >> fonts.dir
+            done
+            cd "$STAGING"
+            echo "    Generated fonts.dir ($FONT_COUNT fonts)"
+        fi
+        # Ensure fonts.alias exists
+        if [ ! -f "$FONT_DIR/fonts.alias" ]; then
+            cat > "$FONT_DIR/fonts.alias" << 'FONTALIAS'
+fixed	-misc-fixed-medium-r-semicondensed--13-120-75-75-c-60-iso8859-1
+cursor	cursor
+FONTALIAS
+            echo "    Created fonts.alias"
+        fi
     fi
 
     X11_SIZE=$(du -sh "$X11_STAGING" | cut -f1)
