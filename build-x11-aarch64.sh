@@ -22,7 +22,20 @@ FBDEV_VERSION="0.5.1"
 FBDEV_URL="https://xorg.freedesktop.org/releases/individual/driver/xf86-video-fbdev-${FBDEV_VERSION}.tar.xz"
 
 # Cross-compilation tools
-CC="clang --target=aarch64-linux-musl --sysroot=${SYSROOT}"
+LLVM_CLANG="/opt/homebrew/opt/llvm/bin/clang"
+LLVM_CLANGXX="/opt/homebrew/opt/llvm/bin/clang++"
+if [ ! -x "$LLVM_CLANG" ]; then
+    LLVM_CLANG="clang"
+fi
+if [ ! -x "$LLVM_CLANGXX" ]; then
+    LLVM_CLANGXX="clang++"
+fi
+GCC_TC="$SCRIPT_DIR/build-aarch64-userland/staging/aarch64-linux-musl-native"
+GCC_TC_FLAG=""
+if [ -d "$GCC_TC" ]; then
+    GCC_TC_FLAG="--gcc-toolchain=${GCC_TC}"
+fi
+CC="$LLVM_CLANG --target=aarch64-linux-musl --sysroot=${SYSROOT} ${GCC_TC_FLAG} -static-libgcc"
 LD="ld.lld"
 AR="llvm-ar"
 RANLIB="llvm-ranlib"
@@ -84,6 +97,7 @@ echo "=== Step 1: Downloading Alpine aarch64 packages ==="
 MAIN_PKGS=(
     musl musl-dev
     zlib zlib-dev
+    brotli brotli-dev
     libpng libpng-dev
     bzip2 bzip2-dev
     expat expat-dev
@@ -113,8 +127,6 @@ MAIN_PKGS=(
     libxaw libxaw-dev
     libxft libxft-dev
     libxkbfile libxkbfile-dev
-    libxfont2 libxfont2-dev
-    libxcvt libxcvt-dev
     libxshmfence libxshmfence-dev
     libfontenc libfontenc-dev
     libice libice-dev
@@ -128,19 +140,23 @@ MAIN_PKGS=(
     mesa-dri-gallium
     glu
     glu-dev
+    xkbcomp
+    xkeyboard-config
+    font-misc-misc
+    font-cursor-misc
 )
 
 COMMUNITY_PKGS=(
+    libxfont2
+    libxfont2-dev
+    libxcvt
+    libxcvt-dev
     xclock
     xinit
     xauth
     xmodmap
     xrdb
-    xkbcomp
-    xkeyboard-config
     xset
-    font-misc-misc
-    font-cursor-misc
     xorg-server-common
     freeglut
     freeglut-dev
@@ -178,6 +194,7 @@ if [ -d "$SYSROOT/usr/lib/pkgconfig" ]; then
     echo "  Fixing pkg-config prefix paths..."
     for pc in "$SYSROOT"/usr/lib/pkgconfig/*.pc; do
         [ -f "$pc" ] || continue
+        [ -L "$pc" ] && continue
         # Replace absolute prefix with sysroot-relative
         sed -i.bak "s|^prefix=.*|prefix=${SYSROOT}/usr|" "$pc"
         rm -f "${pc}.bak"
@@ -213,11 +230,11 @@ export PKG_CONFIG_SYSROOT_DIR="${SYSROOT}"
 export PKG_CONFIG_LIBDIR="${SYSROOT}/usr/lib/pkgconfig:${SYSROOT}/usr/share/pkgconfig"
 
 # Cross-compilation flags
-export CC="clang --target=aarch64-linux-musl --sysroot=${SYSROOT}"
-export CXX="clang++ --target=aarch64-linux-musl --sysroot=${SYSROOT}"
+export CC="$LLVM_CLANG --target=aarch64-linux-musl --sysroot=${SYSROOT} ${GCC_TC_FLAG} -static-libgcc"
+export CXX="$LLVM_CLANGXX --target=aarch64-linux-musl --sysroot=${SYSROOT} ${GCC_TC_FLAG} -static-libgcc"
 export CFLAGS="-O2 -I${SYSROOT}/usr/include -D__vinix__"
 export CPPFLAGS="-I${SYSROOT}/usr/include"
-export LDFLAGS="-fuse-ld=lld -L${SYSROOT}/usr/lib -L${SYSROOT}/lib --rtlib=compiler-rt -rdynamic"
+export LDFLAGS="-fuse-ld=lld -L${SYSROOT}/usr/lib -L${SYSROOT}/lib -rdynamic"
 export LD="ld.lld"
 
 ./configure \
@@ -284,6 +301,8 @@ cd "$FBDEV_SRC"
 # Need xorg-server headers from our build
 export CFLAGS="-O2 -I${SYSROOT}/usr/include -I${STAGING}/usr/include/xorg -I${STAGING}/usr/include/pixman-1 -D__vinix__"
 export PKG_CONFIG_PATH="${STAGING}/usr/lib/pkgconfig:${SYSROOT}/usr/lib/pkgconfig:${SYSROOT}/usr/share/pkgconfig"
+# fbdev links against helper libs produced by xorg-server (e.g. libshadow.so)
+export LDFLAGS="-fuse-ld=lld -L${STAGING}/usr/lib/xorg/modules -Wl,-rpath-link,${STAGING}/usr/lib/xorg/modules -L${SYSROOT}/usr/lib -L${SYSROOT}/lib -rdynamic"
 
 ./configure \
     --host=aarch64-linux-musl \

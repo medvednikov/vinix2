@@ -9,6 +9,7 @@ BOOT_DIR="$SCRIPT_DIR/boot-image"
 BOOT_DISK="$BOOT_DIR/boot.img"
 OVMF_VARS="/tmp/vinix-efivars.fd"
 INIT_DIR="$SCRIPT_DIR/build-support/init-aarch64"
+LIMINE_VERSION="9.3.0"
 
 NO_BUILD=0
 SERIAL_ONLY=0
@@ -46,6 +47,33 @@ fi
 
 mkdir -p "$BOOT_DIR"
 
+# ── Ensure Limine BOOTAA64.EFI is available ──
+LIMINE_EFI="$BOOT_DIR/limine-bin/BOOTAA64.EFI"
+if [ ! -f "$LIMINE_EFI" ]; then
+    echo "==> BOOTAA64.EFI not found, building Limine ${LIMINE_VERSION}..."
+    LIMINE_SRC_DIR="$BOOT_DIR/limine-src-${LIMINE_VERSION}"
+    if [ ! -d "$LIMINE_SRC_DIR" ]; then
+        TMPDIR="$(mktemp -d)"
+        curl -sL "https://github.com/limine-bootloader/limine/releases/download/v${LIMINE_VERSION}/limine-${LIMINE_VERSION}.tar.gz" | tar xz -C "$TMPDIR"
+        mv "$TMPDIR/limine-${LIMINE_VERSION}" "$LIMINE_SRC_DIR"
+        rm -rf "$TMPDIR"
+    fi
+
+    export PATH="/opt/homebrew/opt/llvm/bin:$PATH"
+    (
+        cd "$LIMINE_SRC_DIR"
+        ./configure --enable-uefi-aarch64 --enable-uefi-cd --disable-bios --disable-bios-cd --disable-bios-pxe >/tmp/vinix-limine-config.log 2>&1
+        make -j"$(sysctl -n hw.ncpu)" >/tmp/vinix-limine-make.log 2>&1
+    ) || {
+        echo "ERROR: Failed to build Limine BOOTAA64.EFI"
+        echo "See logs: /tmp/vinix-limine-config.log and /tmp/vinix-limine-make.log"
+        exit 1
+    }
+
+    mkdir -p "$BOOT_DIR/limine-bin"
+    cp "$LIMINE_SRC_DIR/bin/BOOTAA64.EFI" "$LIMINE_EFI"
+fi
+
 # ── Find UEFI firmware from QEMU installation ──
 OVMF=$(find /opt/homebrew -name "edk2-aarch64-code.fd" 2>/dev/null | head -1)
 if [ -z "$OVMF" ]; then
@@ -75,7 +103,6 @@ if [ ! -f "$BOOT_DISK" ]; then
     mmd -i "$BOOT_DISK" ::/EFI/BOOT
     mmd -i "$BOOT_DISK" ::/boot
 
-    LIMINE_EFI="$BOOT_DIR/limine-bin/BOOTAA64.EFI"
     if [ ! -f "$LIMINE_EFI" ]; then
         echo "ERROR: BOOTAA64.EFI not found at $LIMINE_EFI"
         exit 1

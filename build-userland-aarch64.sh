@@ -506,7 +506,9 @@ if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
 
     # Fonts
     mkdir -p "$STAGING/usr/share/fonts/X11"
-    cp -a "$X11_STAGING/usr/share/fonts/X11/"* "$STAGING/usr/share/fonts/X11/"
+    if [ -d "$X11_STAGING/usr/share/fonts/X11" ]; then
+        cp -a "$X11_STAGING/usr/share/fonts/X11/"* "$STAGING/usr/share/fonts/X11/" 2>/dev/null || true
+    fi
 
     # Fontconfig
     cp -a "$X11_STAGING/etc/fonts" "$STAGING/etc/" 2>/dev/null || true
@@ -573,19 +575,28 @@ int main(int argc, char **argv) {
 GLEOF
 
     # Helper that compiles and launches the triangle under Xorg.
-    cat > "$STAGING/usr/bin/run-gl-triangle" << 'GLRUN'
+cat > "$STAGING/usr/bin/run-gl-triangle" << 'GLRUN'
 #!/bin/sh
 set -e
 
 target="/usr/bin/tri"
+compile_log="/tmp/run-gl-triangle-compile.log"
 
-if [ -f /root/gl_triangle.c ]; then
+compile_source=0
+if [ "${1:-}" = "--compile" ]; then
+    compile_source=1
+fi
+
+if [ "$compile_source" -eq 1 ] && [ -f /root/gl_triangle.c ]; then
     echo "run-gl-triangle: compiling /root/gl_triangle.c ..."
-    if gcc /root/gl_triangle.c -O2 -I/usr/include -L/usr/lib -o /root/gl_triangle -lglut -lGL -lX11 -lm; then
+    if gcc /root/gl_triangle.c -O2 -I/usr/include -L/usr/lib -o /root/gl_triangle -lglut -lGL -lX11 -lm >"$compile_log" 2>&1; then
         target="/root/gl_triangle"
     else
-        echo "run-gl-triangle: guest linker cannot use these shared libs; falling back to /usr/bin/tri"
+        echo "run-gl-triangle: guest linker cannot link Alpine RELR shared libs; falling back to /usr/bin/tri"
+        echo "run-gl-triangle: compile log: $compile_log"
     fi
+else
+    echo "run-gl-triangle: using prebuilt /usr/bin/tri (pass --compile to try source build)"
 fi
 
 if [ ! -x "$target" ]; then
@@ -601,7 +612,7 @@ chmod +x /tmp/.xinitrc.gl
 
 export LIBGL_ALWAYS_SOFTWARE=1
 echo "run-gl-triangle: starting X11 session"
-exec startx /tmp/.xinitrc.gl
+exec /usr/bin/startx /tmp/.xinitrc.gl
 GLRUN
     chmod +x "$STAGING/usr/bin/run-gl-triangle"
 
