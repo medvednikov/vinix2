@@ -456,6 +456,14 @@ if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
     mkdir -p "$STAGING/usr/lib"
     cp -a "$X11_STAGING/usr/lib/"*.so* "$STAGING/usr/lib/" 2>/dev/null || true
 
+    # Development headers for in-guest OpenGL builds (triangle demo, etc.)
+    mkdir -p "$STAGING/usr/include"
+    for incdir in GL KHR X11; do
+        if [ -d "$X11_STAGING/usr/include/$incdir" ]; then
+            cp -a "$X11_STAGING/usr/include/$incdir" "$STAGING/usr/include/"
+        fi
+    done
+
     # Resolve .so symlinks to regular files.
     # musl ld.so (1.2.4+) opens libraries with O_NOFOLLOW, so symlinks
     # cause ELOOP. Replace each symlink with a copy of its target.
@@ -520,6 +528,59 @@ XCONF
 exec xclock -geometry 400x400+50+50
 XINITRC
     chmod +x "$STAGING/root/.xinitrc"
+
+    # OpenGL triangle sample (software Mesa/llvmpipe in QEMU)
+    cat > "$STAGING/root/gl_triangle.c" << 'GLEOF'
+#include <GL/freeglut.h>
+
+static void draw(void) {
+    glClearColor(0.08f, 0.08f, 0.10f, 1.0f);
+    glClear(GL_COLOR_BUFFER_BIT);
+
+    glBegin(GL_TRIANGLES);
+        glColor3f(1.0f, 0.2f, 0.2f); glVertex2f(-0.65f, -0.45f);
+        glColor3f(0.2f, 1.0f, 0.2f); glVertex2f( 0.65f, -0.45f);
+        glColor3f(0.2f, 0.4f, 1.0f); glVertex2f( 0.00f,  0.65f);
+    glEnd();
+
+    glutSwapBuffers();
+}
+
+int main(int argc, char **argv) {
+    glutInit(&argc, argv);
+    glutInitDisplayMode(GLUT_DOUBLE | GLUT_RGB);
+    glutInitWindowSize(800, 600);
+    glutCreateWindow("Vinix OpenGL Triangle");
+    glutDisplayFunc(draw);
+    glutMainLoop();
+    return 0;
+}
+GLEOF
+
+    # Helper that compiles and launches the triangle under Xorg.
+    cat > "$STAGING/usr/bin/run-gl-triangle" << 'GLRUN'
+#!/bin/sh
+set -e
+
+if [ ! -f /root/gl_triangle.c ]; then
+    echo "run-gl-triangle: /root/gl_triangle.c not found"
+    exit 1
+fi
+
+echo "run-gl-triangle: compiling /root/gl_triangle.c ..."
+gcc /root/gl_triangle.c -O2 -o /root/gl_triangle -lglut -lGL -lX11 -lm
+
+cat > /tmp/.xinitrc.gl << 'EOF'
+#!/bin/sh
+exec /root/gl_triangle
+EOF
+chmod +x /tmp/.xinitrc.gl
+
+export LIBGL_ALWAYS_SOFTWARE=1
+echo "run-gl-triangle: starting X11 session"
+exec startx /tmp/.xinitrc.gl
+GLRUN
+    chmod +x "$STAGING/usr/bin/run-gl-triangle"
 
     # /tmp needs to exist and be writable for X11 sockets
     mkdir -p "$STAGING/tmp/.X11-unix"

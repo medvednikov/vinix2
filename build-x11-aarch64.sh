@@ -122,6 +122,12 @@ MAIN_PKGS=(
     libxv libxv-dev
     libxtst libxtst-dev
     linux-headers
+    mesa
+    mesa-dev
+    mesa-gl
+    mesa-dri-gallium
+    glu
+    glu-dev
 )
 
 COMMUNITY_PKGS=(
@@ -136,6 +142,9 @@ COMMUNITY_PKGS=(
     font-misc-misc
     font-cursor-misc
     xorg-server-common
+    freeglut
+    freeglut-dev
+    mesa-demos
 )
 
 echo "--- Downloading main packages ---"
@@ -306,9 +315,17 @@ for lib in "$SYSROOT"/lib/*.so*; do
     cp -a "$lib" "$STAGING/lib/"
 done
 
+# Copy OpenGL/X11 headers for in-guest builds (e.g. triangle demo via gcc)
+mkdir -p "$STAGING/usr/include"
+for incdir in GL KHR X11; do
+    if [ -d "$SYSROOT/usr/include/$incdir" ]; then
+        cp -a "$SYSROOT/usr/include/$incdir" "$STAGING/usr/include/"
+    fi
+done
+
 # Copy binaries from sysroot (xclock, xinit, xauth, etc.)
 mkdir -p "$STAGING/usr/bin"
-for bin in xclock xinit startx xauth xmodmap xrdb xset xkbcomp; do
+for bin in xclock xinit startx xauth xmodmap xrdb xset xkbcomp glxinfo glxgears; do
     [ -f "$SYSROOT/usr/bin/$bin" ] && cp -a "$SYSROOT/usr/bin/$bin" "$STAGING/usr/bin/"
 done
 
