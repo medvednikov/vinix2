@@ -441,6 +441,7 @@ EOF
 
 # ── Step 8: Integrate X11 (Xorg + xclock) ──
 X11_STAGING="$SCRIPT_DIR/build-aarch64-x11/staging"
+X11_SYSROOT="$SCRIPT_DIR/build-aarch64-x11/sysroot"
 if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
     echo "==> Integrating X11..."
 
@@ -461,6 +462,8 @@ if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
     for incdir in GL KHR X11; do
         if [ -d "$X11_STAGING/usr/include/$incdir" ]; then
             cp -a "$X11_STAGING/usr/include/$incdir" "$STAGING/usr/include/"
+        elif [ -d "$X11_SYSROOT/usr/include/$incdir" ]; then
+            cp -a "$X11_SYSROOT/usr/include/$incdir" "$STAGING/usr/include/"
         fi
     done
 
@@ -531,7 +534,15 @@ XINITRC
 
     # OpenGL triangle sample (software Mesa/llvmpipe in QEMU)
     cat > "$STAGING/root/gl_triangle.c" << 'GLEOF'
-#include <GL/freeglut.h>
+#if defined(__has_include)
+#  if __has_include(<GL/freeglut.h>)
+#    include <GL/freeglut.h>
+#  else
+#    include <GL/glut.h>
+#  endif
+#else
+#  include <GL/glut.h>
+#endif
 
 static void draw(void) {
     glClearColor(0.08f, 0.08f, 0.10f, 1.0f);
@@ -568,7 +579,7 @@ if [ ! -f /root/gl_triangle.c ]; then
 fi
 
 echo "run-gl-triangle: compiling /root/gl_triangle.c ..."
-gcc /root/gl_triangle.c -O2 -o /root/gl_triangle -lglut -lGL -lX11 -lm
+gcc /root/gl_triangle.c -O2 -I/usr/include -L/usr/lib -o /root/gl_triangle -lglut -lGL -lX11 -lm
 
 cat > /tmp/.xinitrc.gl << 'EOF'
 #!/bin/sh
