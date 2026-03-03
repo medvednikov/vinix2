@@ -325,7 +325,7 @@ done
 
 # Copy binaries from sysroot (xclock, xinit, xauth, etc.)
 mkdir -p "$STAGING/usr/bin"
-for bin in xclock xinit startx xauth xmodmap xrdb xset xkbcomp glxinfo glxgears; do
+for bin in xclock xinit startx xauth xmodmap xrdb xset xkbcomp glxinfo glxgears tri glxdemo; do
     [ -f "$SYSROOT/usr/bin/$bin" ] && cp -a "$SYSROOT/usr/bin/$bin" "$STAGING/usr/bin/"
 done
 

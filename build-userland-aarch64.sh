@@ -452,6 +452,10 @@ if [ -d "$X11_STAGING/usr/bin" ] && [ -f "$X11_STAGING/usr/bin/Xorg" ]; then
     # Binaries
     mkdir -p "$STAGING/usr/bin"
     cp -a "$X11_STAGING/usr/bin/"* "$STAGING/usr/bin/"
+    # Fallback: if mesa-demos triangle wasn't staged, pull it from sysroot.
+    if [ -f "$X11_SYSROOT/usr/bin/tri" ] && [ ! -f "$STAGING/usr/bin/tri" ]; then
+        cp -a "$X11_SYSROOT/usr/bin/tri" "$STAGING/usr/bin/"
+    fi
 
     # Shared libraries
     mkdir -p "$STAGING/usr/lib"
@@ -573,17 +577,25 @@ GLEOF
 #!/bin/sh
 set -e
 
-if [ ! -f /root/gl_triangle.c ]; then
-    echo "run-gl-triangle: /root/gl_triangle.c not found"
+target="/usr/bin/tri"
+
+if [ -f /root/gl_triangle.c ]; then
+    echo "run-gl-triangle: compiling /root/gl_triangle.c ..."
+    if gcc /root/gl_triangle.c -O2 -I/usr/include -L/usr/lib -o /root/gl_triangle -lglut -lGL -lX11 -lm; then
+        target="/root/gl_triangle"
+    else
+        echo "run-gl-triangle: guest linker cannot use these shared libs; falling back to /usr/bin/tri"
+    fi
+fi
+
+if [ ! -x "$target" ]; then
+    echo "run-gl-triangle: no runnable triangle binary found ($target)"
     exit 1
 fi
 
-echo "run-gl-triangle: compiling /root/gl_triangle.c ..."
-gcc /root/gl_triangle.c -O2 -I/usr/include -L/usr/lib -o /root/gl_triangle -lglut -lGL -lX11 -lm
-
-cat > /tmp/.xinitrc.gl << 'EOF'
+cat > /tmp/.xinitrc.gl << EOF
 #!/bin/sh
-exec /root/gl_triangle
+exec "$target"
 EOF
 chmod +x /tmp/.xinitrc.gl
 
