@@ -626,60 +626,25 @@ done
 display=":$d"
 export DISPLAY="$display"
 
-SERVER_PID=
-cleanup() {
-    if [ -n "$SERVER_PID" ]; then
-        kill "$SERVER_PID" 2>/dev/null || true
-        wait "$SERVER_PID" 2>/dev/null || true
-    fi
-}
-trap cleanup EXIT INT TERM
-
-XSET_BIN=
-if command -v xset >/dev/null 2>&1; then
-    XSET_BIN="$(command -v xset)"
-fi
-
-wait_for_xorg() {
-    waited=0
-    while [ "$waited" -lt 10 ]; do
-        if ! kill -0 "$SERVER_PID" 2>/dev/null; then
-            return 1
-        fi
-        if [ -n "$XSET_BIN" ]; then
-            if DISPLAY="$display" "$XSET_BIN" q >/dev/null 2>&1; then
-                return 0
-            fi
-        elif [ -e "/tmp/.X11-unix/X$d" ]; then
-            return 0
-        fi
-        sleep 1
-        waited=$((waited + 1))
-    done
-    return 1
-}
-
 echo "startx: launching Xorg on $display"
-/usr/bin/Xorg "$display" -noreset &
+/usr/bin/Xorg "$display" -noreset \
+    </dev/null >/var/log/Xorg.startx.log 2>&1 &
 SERVER_PID=$!
-echo "startx: waiting for X server..."
-if ! wait_for_xorg; then
-    echo "startx: Xorg did not become ready (or exited early)"
-    exit 1
-fi
+echo "startx: Xorg PID=$SERVER_PID (sleeping 1s for init)"
+sleep 1
 
 if [ "$#" -gt 0 ]; then
     if [ -f "$1" ]; then
         client="$1"
         shift
-        /bin/sh "$client" "$@"
+        exec /bin/sh "$client" "$@"
     else
-        "$@"
+        exec "$@"
     fi
 elif [ -f "$HOME/.xinitrc" ]; then
-    /bin/sh "$HOME/.xinitrc"
+    exec /bin/sh "$HOME/.xinitrc"
 else
-    xclock -geometry 400x400+50+50
+    exec xclock -geometry 400x400+50+50
 fi
 STARTX
     chmod +x "$STAGING/usr/bin/startx"
