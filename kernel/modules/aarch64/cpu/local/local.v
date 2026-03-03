@@ -36,9 +36,10 @@ pub mut:
 	x28    u64
 	x29    u64 // frame pointer
 	x30    u64 // link register
-	sp     u64
-	pc     u64 // elr_el1
-	pstate u64 // spsr_el1
+	sp        u64
+	pc        u64 // elr_el1
+	pstate    u64 // spsr_el1
+	tpidr_el0 u64 // user TLS pointer
 }
 
 pub const abort_stack_size = 128

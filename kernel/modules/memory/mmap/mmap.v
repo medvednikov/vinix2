@@ -16,6 +16,37 @@ pub const map_fixed = 0x10
 pub const map_anon = 0x20
 pub const map_anonymous = 0x20
 
+// Resources that need uncached page table mappings (e.g., framebuffers).
+// On ARM64, device memory must be Non-Cacheable so writes reach hardware.
+__global (
+	uncached_resources     [8]voidptr
+	uncached_resources_cnt = u32(0)
+)
+
+pub fn register_uncached_resource(res voidptr) {
+	if uncached_resources_cnt >= 8 {
+		return
+	}
+	uncached_resources[uncached_resources_cnt] = res
+	uncached_resources_cnt++
+}
+
+// Extract the underlying object pointer from a V interface value.
+// V interfaces are stored as { _object voidptr, _interface_idx int }.
+fn interface_object_ptr(iface voidptr) voidptr {
+	return unsafe { *&voidptr(iface) }
+}
+
+fn is_uncached_resource(iface_ptr voidptr) bool {
+	obj := interface_object_ptr(iface_ptr)
+	for i := u32(0); i < uncached_resources_cnt; i++ {
+		if uncached_resources[i] == obj {
+			return true
+		}
+	}
+	return false
+}
+
 pub struct MmapRangeLocal {
 pub mut:
 	pagemap &memory.Pagemap  = unsafe { nil }
@@ -35,6 +66,7 @@ pub mut:
 	base           u64
 	length         u64
 	offset         i64
+	pte_extra      u64 // Extra PTE flags (e.g., pte_uncached for device memory)
 }
 
 pub fn list_ranges(pagemap &memory.Pagemap) {
@@ -125,6 +157,7 @@ pub fn fork_pagemap(_old_pagemap &memory.Pagemap) ?&memory.Pagemap {
 			new_global_range.base = global_range.base
 			new_global_range.length = global_range.length
 			new_global_range.offset = global_range.offset
+			new_global_range.pte_extra = global_range.pte_extra
 
 			new_local_range.global = new_global_range
 
@@ -166,7 +199,7 @@ pub fn map_page_in_range(_g &MmapRangeGlobal, virt_addr u64, phys_addr u64, prot
 	// Process pagemap: PROT_NONE → no pte_user (EL0 cannot access).
 	// Page remains valid (EL1 can still access) so flag_page can
 	// extract the physical address later if mprotect restores access.
-	mut pt_flags := memory.pte_present
+	mut pt_flags := memory.pte_present | g.pte_extra
 	if prot != prot_none {
 		pt_flags |= memory.pte_user
 	}
@@ -265,12 +298,21 @@ pub fn mmap(_pagemap &memory.Pagemap, addr voidptr, _length u64, prot int, flags
 		global:  unsafe { nil }
 	}
 
+	// Device memory (framebuffers) needs uncached mapping on ARM64 so
+	// writes reach physical RAM instead of staying in CPU cache.
+	mut extra_pte := u64(0)
+	if voidptr(resource_) != unsafe { nil } && is_uncached_resource(voidptr(resource_)) {
+		extra_pte = memory.pte_uncached
+		// Device memory mapped with Non-Cacheable attribute
+	}
+
 	mut range_global := &MmapRangeGlobal{
 		locals:         []&MmapRangeLocal{}
 		base:           base
 		length:         length
 		resource:       resource_
 		offset:         offset
+		pte_extra:      extra_pte
 		shadow_pagemap: memory.Pagemap{
 			top_level: unsafe { &u64(0) }
 		}
@@ -385,7 +427,7 @@ pub fn mprotect_unlocked(mut pagemap memory.Pagemap, addr voidptr, _length u64, 
 		}
 
 		for j := snip_begin; j < snip_end; j += page_size {
-			mut pt_flags := memory.pte_present
+			mut pt_flags := memory.pte_present | global_range.pte_extra
 			if prot != prot_none {
 				pt_flags |= memory.pte_user
 			}

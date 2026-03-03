@@ -527,18 +527,47 @@ XINITRC
     # /var/lib/xkb needed for XKB compiled keymaps
     mkdir -p "$STAGING/var/lib/xkb"
 
-    # mcookie replacement (startx needs it for xauth)
-    # Generates a 32-char hex string using PID and busybox date as entropy.
-    # Doesn't need /dev/urandom (which Vinix lacks).
-    cat > "$STAGING/usr/bin/mcookie" << 'MCOOKIE'
+    # Direct X11 launcher — bypasses xinit (which has a UDF crash on aarch64).
+    cat > "$STAGING/usr/bin/startx" << 'STARTX'
 #!/bin/sh
-a=$$
-b=$(date +%s%N 2>/dev/null || echo $((a * 6364136223846793005 + 1)))
-c=$((a * 2654435761))
-d=$((b * 2246822519))
-printf '%08x%08x%08x%08x\n' "$((c & 0xffffffff))" "$((d & 0xffffffff))" "$((a & 0xffffffff))" "$((b & 0xffffffff))"
-MCOOKIE
-    chmod +x "$STAGING/usr/bin/mcookie"
+# Direct X11 launcher for Vinix — bypasses xinit entirely.
+mkdir -p /tmp/.X11-unix
+d=0
+while [ -S "/tmp/.X11-unix/X$d" ]; do
+    d=$(($d + 1))
+done
+display=":$d"
+export DISPLAY="$display"
+echo "startx: launching Xorg on $display"
+/usr/bin/Xorg "$display" -config /etc/X11/xorg.conf -noreset &
+SERVER_PID=$!
+echo "startx: Xorg PID=$SERVER_PID, waiting for socket..."
+waited=0
+while [ ! -S "/tmp/.X11-unix/X$d" ] && [ "$waited" -lt 10 ]; do
+    sleep 1
+    waited=$(($waited + 1))
+done
+if [ ! -S "/tmp/.X11-unix/X$d" ]; then
+    echo "startx: Xorg failed to create socket after 10s"
+    kill $SERVER_PID 2>/dev/null
+    exit 1
+fi
+echo "startx: X server ready, launching client"
+client="$HOME/.xinitrc"
+if [ -n "$1" ]; then
+    client="$1"
+    shift
+fi
+if [ -f "$client" ]; then
+    /bin/sh "$client"
+else
+    echo "startx: no client found at $client"
+fi
+echo "startx: client exited, killing Xorg"
+kill $SERVER_PID 2>/dev/null
+wait $SERVER_PID 2>/dev/null
+STARTX
+    chmod +x "$STAGING/usr/bin/startx"
 
     # musl dynamic linker library search path config
     # Xorg modules (libfbdevhw.so etc.) live in /usr/lib/xorg/modules/

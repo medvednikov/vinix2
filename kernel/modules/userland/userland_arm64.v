@@ -19,11 +19,12 @@ import resource
 
 pub const wnohang = 1
 
-pub const sig_block = 1
+// Linux signal constants (different from mlibc/Vinix-native which use 1, 2, 3)
+pub const sig_block = 0
 
-pub const sig_unblock = 2
+pub const sig_unblock = 1
 
-pub const sig_setmask = 3
+pub const sig_setmask = 2
 
 pub const sighup = 1
 
@@ -97,9 +98,10 @@ pub const sigcancel = 34
 
 pub const sig_err = voidptr(-1)
 
-pub const sig_dfl = voidptr(-2)
+// Linux signal disposition constants (different from mlibc which uses -2, -3)
+pub const sig_dfl = voidptr(0)
 
-pub const sig_ign = voidptr(-3)
+pub const sig_ign = voidptr(1)
 
 pub const sa_nocldstop = 1 << 0
 
@@ -157,13 +159,27 @@ pub fn syscall_sigentry(_ voidptr, sigentry u64) (u64, u64) {
 }
 
 @[noreturn]
-pub fn syscall_sigreturn(_ voidptr, context &cpulocal.GPRState, old_mask u64) {
+pub fn syscall_sigreturn(gpr_state_ptr voidptr, context_arg voidptr, old_mask_arg u64) {
 	mut t := unsafe { proc.current_thread() }
 
 	cpu.interrupt_toggle(false)
 
-	t.gpr_state = *context
-	t.masked_signals = old_mask
+	if t.sigentry != 0 {
+		// Vinix/mlibc mode: context and mask passed as args (user x0, x1)
+		t.gpr_state = unsafe { *&cpulocal.GPRState(context_arg) }
+		t.masked_signals = old_mask_arg
+	} else {
+		// Linux/musl mode: read from signal frame at user SP.
+		// musl's __restore_rt calls svc #139 with SP pointing to the
+		// signal frame we placed during dispatch_a_signal.
+		// Frame layout: [prev_mask(8)] [pad(8)] [GPRState(sizeof)]
+		gpr := unsafe { &cpulocal.GPRState(gpr_state_ptr) }
+		user_sp := gpr.sp
+
+		prev_mask := unsafe { *&u64(user_sp) }
+		unsafe { C.memcpy(voidptr(&t.gpr_state), voidptr(user_sp + 16), sizeof(cpulocal.GPRState)) }
+		t.masked_signals = prev_mask
+	}
 
 	sched.yield(false)
 
@@ -222,10 +238,6 @@ pub fn syscall_sigprocmask(_ voidptr, how int, set &u64, oldset &u64) (u64, u64)
 pub fn dispatch_a_signal(context &cpulocal.GPRState) {
 	mut t := unsafe { proc.current_thread() }
 
-	if t.sigentry == 0 {
-		return
-	}
-
 	mut which := -1
 
 	for i := u8(0); i < 64; i++ {
@@ -243,45 +255,80 @@ pub fn dispatch_a_signal(context &cpulocal.GPRState) {
 	}
 
 	sigaction := t.sigactions[which]
+	handler := sigaction.sa_sigaction
+
+	// SIG_IGN (1): ignore the signal
+	if handler == sig_ign {
+		return
+	}
+	// SIG_DFL (0): default action. For now, ignore instead of terminating.
+	if handler == sig_dfl {
+		return
+	}
 
 	previous_mask := t.masked_signals
 
 	t.masked_signals |= sigaction.sa_mask
-	if sigaction.sa_flags & sa_nodefer == 0 {
+	// Check SA_NODEFER: Vinix value (0x40) OR Linux value (0x40000000)
+	if sigaction.sa_flags & sa_nodefer == 0 && sigaction.sa_flags & int(0x40000000) == 0 {
 		t.masked_signals |= u64(1) << which
 	}
 
-	// ARM64 has no redzone, so no need to skip 128 bytes
-	t.gpr_state.sp = lib.align_down(t.gpr_state.sp, 16)
+	if t.sigentry != 0 {
+		// ── Vinix/mlibc mode: dispatch via sigentry trampoline ──
+		// ARM64 has no redzone. Use context.sp (the CURRENT user SP from the
+		// kernel stack frame), NOT t.gpr_state.sp which is stale from the last
+		// timer preemption.
+		mut signal_sp := lib.align_down(context.sp, 16)
 
-	// Return context
-	t.gpr_state.sp -= sizeof(cpulocal.GPRState)
-	t.gpr_state.sp = lib.align_down(t.gpr_state.sp, 16)
-	mut return_context := unsafe { &cpulocal.GPRState(t.gpr_state.sp) }
+		signal_sp -= sizeof(cpulocal.GPRState)
+		signal_sp = lib.align_down(signal_sp, 16)
+		mut return_context := unsafe { &cpulocal.GPRState(signal_sp) }
 
-	unsafe {
-		*return_context = *context
+		unsafe {
+			*return_context = *context
+		}
+		t.gpr_state = *context
+		t.gpr_state.sp = signal_sp
+
+		t.gpr_state.sp -= sizeof(SigInfo)
+		t.gpr_state.sp = lib.align_down(t.gpr_state.sp, 16)
+		mut siginfo := unsafe { &SigInfo(t.gpr_state.sp) }
+
+		unsafe { C.memset(voidptr(siginfo), 0, sizeof(SigInfo)) }
+		siginfo.si_signo = which
+
+		t.gpr_state.pc = t.sigentry
+		t.gpr_state.x0 = u64(which)
+		t.gpr_state.x1 = u64(siginfo)
+		t.gpr_state.x2 = u64(handler)
+		t.gpr_state.x3 = u64(return_context)
+		t.gpr_state.x4 = previous_mask
+
+		sched.yield(false)
+	} else if sigaction.sa_restorer != unsafe { nil } {
+		// ── Linux/musl mode: set up signal frame on user stack ──
+		// Frame layout: [prev_mask(8)] [pad(8)] [GPRState(sizeof)]
+		frame_size := u64(16) + sizeof(cpulocal.GPRState)
+		mut signal_sp := lib.align_down(context.sp - frame_size, 16)
+
+		// Store original context into frame on user stack
+		unsafe {
+			*&u64(signal_sp) = previous_mask
+			*&u64(signal_sp + 8) = 0
+			C.memcpy(voidptr(signal_sp + 16), context, sizeof(cpulocal.GPRState))
+		}
+
+		// Set up handler invocation
+		t.gpr_state = *context
+		t.gpr_state.sp = signal_sp
+		t.gpr_state.pc = u64(handler)
+		t.gpr_state.x30 = u64(sigaction.sa_restorer) // LR = __restore_rt
+		t.gpr_state.x0 = u64(which)
+
+		sched.yield(false)
 	}
-	t.gpr_state = *context
-	// Siginfo
-	t.gpr_state.sp -= sizeof(SigInfo)
-	t.gpr_state.sp = lib.align_down(t.gpr_state.sp, 16)
-	mut siginfo := unsafe { &SigInfo(t.gpr_state.sp) }
-
-	unsafe { C.memset(voidptr(siginfo), 0, sizeof(SigInfo)) }
-	siginfo.si_signo = which
-
-	// Common handler will take (which, siginfo, sigaction, ret_context, prev_mask)
-	// ARM64: arguments go in x0-x4
-	t.gpr_state.pc = t.sigentry
-
-	t.gpr_state.x0 = u64(which)
-	t.gpr_state.x1 = u64(siginfo)
-	t.gpr_state.x2 = u64(sigaction.sa_sigaction)
-	t.gpr_state.x3 = u64(return_context)
-	t.gpr_state.x4 = previous_mask
-
-	sched.yield(false)
+	// else: no sigentry and no restorer — silently drop signal
 }
 
 pub fn sendsig(_thread &proc.Thread, signal u8) {

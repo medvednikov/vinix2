@@ -7,6 +7,7 @@ import aarch64.gic
 import aarch64.timer
 import aarch64.uart
 import katomic
+import klock
 import proc
 import memory
 import memory.mmap
@@ -81,6 +82,9 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 	// Tick the monotonic/realtime clocks
 	time.timer_handler()
 
+	// Tick per-process interval timers (SIGALRM)
+	tick_itimers()
+
 	mut cpu_local := cpulocal.current()
 	katomic.store(mut &cpu_local.is_idle, false)
 
@@ -103,6 +107,15 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 		if unsafe { _gpr_state != nil } {
 			unsafe {
 				current_thread.gpr_state = *gpr_state
+			}
+			// Debug: check if x30 is corrupted when saving state for pid 3
+			if current_thread.process.pid == 3 && current_thread.gpr_state.x30 == u64(0x220000) {
+				print('\nSCHED SAVE: pid=3 x30=0x220000! pc=0x${current_thread.gpr_state.pc:x} sp=0x${current_thread.gpr_state.sp:x} pstate=0x${current_thread.gpr_state.pstate:x}\n')
+			}
+		} else {
+			// gpr_state is nil: check if existing gpr_state has corruption
+			if current_thread.process.pid == 3 && current_thread.gpr_state.x30 == u64(0x220000) {
+				print('\nSCHED NIL-SAVE: pid=3 x30=0x220000! pc=0x${current_thread.gpr_state.pc:x} sp=0x${current_thread.gpr_state.sp:x}\n')
 			}
 		}
 		current_thread.tpidr_el0 = cpu.read_tpidr_el0()
@@ -135,6 +148,11 @@ fn scheduler_timer_handler(_gpr_state voidptr) {
 
 	fpu_restore(current_thread.fpu_storage)
 	katomic.store(mut &current_thread.running_on, cpu_local.cpu_number)
+
+	// Debug: check if x30 is corrupted when restoring state for pid 3
+	if current_thread.process.pid == 3 && current_thread.gpr_state.x30 == u64(0x220000) {
+		print('\nSCHED RESTORE: pid=3 x30=0x220000! pc=0x${current_thread.gpr_state.pc:x} sp=0x${current_thread.gpr_state.sp:x} pstate=0x${current_thread.gpr_state.pstate:x}\n')
+	}
 
 	timer.oneshot(current_thread.timeslice)
 
@@ -404,9 +422,9 @@ pub fn new_user_thread(_process &proc.Process, want_elf bool, pc voidptr, arg vo
 	t.self = voidptr(t)
 	t.tpidr_el0 = u64(0)
 
-	// Set all sigactions to default
+	// Set all sigactions to default (SIG_DFL = 0 on Linux, -2 on mlibc)
 	for mut sa in t.sigactions {
-		sa.sa_sigaction = voidptr(-2)
+		sa.sa_sigaction = voidptr(0)
 	}
 
 	if want_elf == true {
@@ -583,5 +601,133 @@ pub fn await() {
 			; ; ; memory
 		}
 	}
+}
+
+// ── ITIMER_REAL (per-process interval timer → SIGALRM) ──
+
+const max_itimer_real = 32
+
+struct ItimerRealEntry {
+mut:
+	thrd        &proc.Thread = unsafe { nil }
+	value_us    i64 // microseconds remaining (0 = inactive)
+	interval_us i64 // microseconds to reload after firing
+	active      bool
+}
+
+__global (
+	itimer_real_entries [max_itimer_real]ItimerRealEntry
+	itimer_real_lock    klock.Lock
+	itimer_last_cntpct  = u64(0)
+	itimer_cntfrq       = u64(0)
+)
+
+fn tick_itimers() {
+	// Read hardware counter for accurate elapsed time
+	mut counter := u64(0)
+	asm volatile aarch64 {
+		mrs counter, CNTVCT_EL0
+		; =r (counter)
+	}
+
+	if itimer_cntfrq == 0 {
+		itimer_cntfrq = cpu.read_cntfrq_el0()
+	}
+
+	if itimer_last_cntpct == 0 {
+		itimer_last_cntpct = counter
+		return
+	}
+
+	elapsed_ticks := counter - itimer_last_cntpct
+	itimer_last_cntpct = counter
+
+	// Convert to microseconds: elapsed_ticks * 1000000 / freq
+	elapsed_us := i64(elapsed_ticks * 1000000 / itimer_cntfrq)
+	if elapsed_us <= 0 {
+		return
+	}
+
+	if !itimer_real_lock.test_and_acquire() {
+		return
+	}
+
+	for i := 0; i < max_itimer_real; i++ {
+		mut e := unsafe { &itimer_real_entries[i] }
+		if !e.active || e.value_us <= 0 {
+			continue
+		}
+		e.value_us -= elapsed_us
+		if e.value_us <= 0 {
+			// Fire SIGALRM (signal 14)
+			katomic.bts(mut &e.thrd.pending_signals, u8(14))
+			enqueue_thread(e.thrd, true)
+			if e.interval_us > 0 {
+				e.value_us = e.interval_us
+			} else {
+				e.active = false
+			}
+		}
+	}
+
+	itimer_real_lock.release()
+}
+
+// set_itimer_real arms or disarms a per-thread ITIMER_REAL timer.
+// Returns the previous (value_us, interval_us).
+pub fn set_itimer_real(thrd &proc.Thread, value_us i64, interval_us i64) (i64, i64) {
+	itimer_real_lock.acquire()
+	defer {
+		itimer_real_lock.release()
+	}
+
+	// Find existing entry for this thread
+	for i := 0; i < max_itimer_real; i++ {
+		mut e := unsafe { &itimer_real_entries[i] }
+		if e.active && e.thrd == thrd {
+			old_value := e.value_us
+			old_interval := e.interval_us
+			if value_us <= 0 && interval_us <= 0 {
+				e.active = false
+			} else {
+				e.value_us = value_us
+				e.interval_us = interval_us
+			}
+			return old_value, old_interval
+		}
+	}
+
+	// Not found — add new entry if arming
+	if value_us > 0 || interval_us > 0 {
+		for i := 0; i < max_itimer_real; i++ {
+			mut e := unsafe { &itimer_real_entries[i] }
+			if !e.active {
+				e.thrd = unsafe { thrd }
+				e.value_us = value_us
+				e.interval_us = interval_us
+				e.active = true
+				break
+			}
+		}
+	}
+
+	return 0, 0
+}
+
+// get_itimer_real returns the current (value_us, interval_us) for a thread.
+pub fn get_itimer_real(thrd &proc.Thread) (i64, i64) {
+	itimer_real_lock.acquire()
+	defer {
+		itimer_real_lock.release()
+	}
+
+	for i := 0; i < max_itimer_real; i++ {
+		e := itimer_real_entries[i]
+		if e.active && e.thrd == thrd {
+			return e.value_us, e.interval_us
+		}
+	}
+
+	return 0, 0
 }
 

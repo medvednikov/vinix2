@@ -176,8 +176,9 @@ pub fn (mut pagemap Pagemap) unmap_page(virt u64) ? {
 pub fn (mut pagemap Pagemap) flag_page(virt u64, flags u64) ? {
 	pte_p := pagemap.virt2pte(virt, false) or { return none }
 	phys := unsafe { *pte_p } & pte_flags_mask
+	new_pte := portable_to_arm64_pte(phys, flags)
 	unsafe {
-		*pte_p = portable_to_arm64_pte(phys, flags)
+		*pte_p = new_pte
 	}
 	cpu.tlbi_vaae1(virt >> 12)
 }
@@ -200,8 +201,9 @@ pub fn (mut pagemap Pagemap) map_page(virt u64, phys u64, flags u64) ? {
 
 	entry := unsafe { &u64(u64(l3) + higher_half + l3_entry * 8) }
 
+	new_pte := portable_to_arm64_pte(phys, flags)
 	unsafe {
-		*entry = portable_to_arm64_pte(phys, flags)
+		*entry = new_pte
 	}
 	// Invalidate any stale TLB entry for this virtual address.
 	cpu.tlbi_vaae1(virt >> 12)

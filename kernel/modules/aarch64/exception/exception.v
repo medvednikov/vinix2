@@ -100,6 +100,140 @@ fn fault_handler(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState) {
 	dump_reg(c'  sp', gpr_state.sp)
 	uart.puts(c'\n')
 
+	// Show process info
+	{
+		mut current_thread := proc.current_thread()
+		if unsafe { current_thread != 0 } {
+			uart.puts(c'PROCESS: pid=')
+			uart.put_dec(u64(current_thread.process.pid))
+			uart.puts(c' name=')
+			uart.puts(current_thread.process.name.str)
+			uart.puts(c'\n')
+		}
+	}
+
+	// For UDF/uncategorized (ec=0x0) or any userspace crash, dump PTE and memory at PC
+	if ec == 0x0 && gpr_state.pc < higher_half {
+		mut current_thread := proc.current_thread()
+		pc_page := gpr_state.pc & ~u64(0xfff)
+		phys := current_thread.process.pagemap.virt2phys(pc_page) or { u64(0) }
+		pte_p := current_thread.process.pagemap.virt2pte(pc_page, false) or { unsafe { &u64(0) } }
+		mut pte_val := u64(0)
+		if pte_p != unsafe { &u64(0) } {
+			pte_val = unsafe { *pte_p }
+		}
+		uart.puts(c'PC PAGE: virt=0x')
+		uart_put_hex(pc_page)
+		uart.puts(c' phys=0x')
+		uart_put_hex(phys)
+		uart.puts(c' pte=0x')
+		uart_put_hex(pte_val)
+		uart.puts(c'\n')
+
+		// Dump 32 bytes of instructions at PC (read via HHDM)
+		if phys != 0 {
+			pc_offset := gpr_state.pc & u64(0xfff)
+			kernel_addr := phys + higher_half + pc_offset
+			uart.puts(c'INSN AT PC (via HHDM):\n')
+			for ioff := u64(0); ioff < 32; ioff += 4 {
+				uart.puts(c'  0x')
+				uart_put_hex(gpr_state.pc + ioff)
+				uart.puts(c': 0x')
+				word := unsafe { *&u32(kernel_addr + ioff) }
+				uart_put_hex(u64(word))
+				uart.puts(c'\n')
+			}
+		}
+
+		// Dump mmap ranges covering PC
+		uart.puts(c'MMAP RANGES covering PC:\n')
+		for ri := u64(0); ri < current_thread.process.pagemap.mmap_ranges.len; ri++ {
+			r := unsafe { &mmap.MmapRangeLocal(current_thread.process.pagemap.mmap_ranges[ri]) }
+			if gpr_state.pc >= r.base && gpr_state.pc < r.base + r.length {
+				uart.puts(c'  base=0x')
+				uart_put_hex(r.base)
+				uart.puts(c' len=0x')
+				uart_put_hex(r.length)
+				uart.puts(c' prot=')
+				uart.put_dec(u64(u32(r.prot)))
+				uart.puts(c' flags=0x')
+				uart_put_hex(u64(u32(r.flags)))
+				uart.puts(c'\n')
+			}
+		}
+
+		// Dump user stack: 64 bytes below SP and 128 bytes above SP
+		// The recently-popped frame (from ldp x29,x30,[sp],#N) is below sp
+		sp_val := gpr_state.sp
+		dump_start := if sp_val >= 64 { sp_val - 64 } else { u64(0) }
+		uart.puts(c'USER STACK around SP=0x')
+		uart_put_hex(sp_val)
+		uart.puts(c':\n')
+		for si := dump_start; si < sp_val + 128; si += 8 {
+			si_page := si & ~u64(0xfff)
+			si_phys := current_thread.process.pagemap.virt2phys(si_page) or { continue }
+			si_offset := si & u64(0xfff)
+			if si_offset + 8 > page_size {
+				continue
+			}
+			si_kernel := si_phys + higher_half + si_offset
+			val := unsafe { *&u64(si_kernel) }
+			if si == sp_val {
+				uart.puts(c'  [SP   ] 0x')
+			} else if si < sp_val {
+				uart.puts(c'  [sp-0x')
+				uart_put_hex(sp_val - si)
+				uart.puts(c'] 0x')
+			} else {
+				uart.puts(c'  [sp+0x')
+				uart_put_hex(si - sp_val)
+				uart.puts(c'] 0x')
+			}
+			uart_put_hex(si)
+			uart.puts(c' = 0x')
+			uart_put_hex(val)
+			if val == u64(0x220000) {
+				uart.puts(c' *** 0x220000 ***')
+			}
+			uart.puts(c'\n')
+		}
+	}
+
+	// Dump PTE info for instruction abort or user data abort
+	if ec == 0x20 || ec == 0x24 {
+		mut current_thread := proc.current_thread()
+		page_addr := far & ~u64(0xfff)
+		phys := current_thread.process.pagemap.virt2phys(page_addr) or { u64(0) }
+		pte_p := current_thread.process.pagemap.virt2pte(page_addr, false) or { unsafe { &u64(0) } }
+		mut pte_val := u64(0)
+		if pte_p != unsafe { &u64(0) } {
+			pte_val = unsafe { *pte_p }
+		}
+		uart.puts(c'PTE DUMP: page=0x')
+		uart_put_hex(page_addr)
+		uart.puts(c' phys=0x')
+		uart_put_hex(phys)
+		uart.puts(c' pte=0x')
+		uart_put_hex(pte_val)
+		uart.puts(c'\n')
+		// Also dump the ELF loader mmap ranges covering this address
+		uart.puts(c'MMAP RANGES covering FAR:\n')
+		for ri := u64(0); ri < current_thread.process.pagemap.mmap_ranges.len; ri++ {
+			r := unsafe { &mmap.MmapRangeLocal(current_thread.process.pagemap.mmap_ranges[ri]) }
+			if far >= r.base && far < r.base + r.length {
+				uart.puts(c'  base=0x')
+				uart_put_hex(r.base)
+				uart.puts(c' len=0x')
+				uart_put_hex(r.length)
+				uart.puts(c' prot=')
+				uart.put_dec(u64(u32(r.prot)))
+				uart.puts(c' flags=0x')
+				uart_put_hex(u64(u32(r.flags)))
+				uart.puts(c'\n')
+			}
+		}
+	}
+
 	// For musl a_crash (data abort at NULL from aligned_alloc)
 	if ec == 0x24 && gpr_state.pc == 0x40028d80 {
 		chunk := gpr_state.x1
@@ -203,10 +337,18 @@ fn fault_handler(ec u64, esr u64, far u64, gpr_state &cpulocal.GPRState) {
 	}
 	// Dump syscall ring buffer on any crash
 	C.sc_dump_ring()
-	// For user-space faults (lower EL), kill the process instead of hanging
-	if (ec == 0x20 || ec == 0x24) && segfault_kill_fn != unsafe { nil } {
-		uart.puts(c'Killing user process (SEGV)\n')
-		segfault_kill_fn(voidptr(gpr_state), 139) // 128 + 11 (SIGSEGV)
+	// For user-space faults (lower EL), kill the process instead of hanging.
+	// Check if PC is in user-space (below higher_half) — covers EC=0x00 (UDF/abort),
+	// EC=0x20 (instruction abort from lower EL), EC=0x24 (data abort from lower EL), etc.
+	if gpr_state.pc < higher_half && segfault_kill_fn != unsafe { nil } {
+		mut signum := 139 // 128 + 11 (SIGSEGV) — default
+		if ec == 0x0 {
+			signum = 134 // 128 + 6 (SIGABRT)
+		}
+		uart.puts(c'Killing user process (sig=')
+		uart.put_dec(u64(signum))
+		uart.puts(c')\n')
+		segfault_kill_fn(voidptr(gpr_state), signum)
 		return
 	}
 	for {}

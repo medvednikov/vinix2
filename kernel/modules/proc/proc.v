@@ -32,6 +32,7 @@ pub mut:
 	sa_sigaction voidptr
 	sa_mask      u64
 	sa_flags     int
+	sa_restorer  voidptr // SA_RESTORER trampoline (musl: __restore_rt)
 }
 
 __global (

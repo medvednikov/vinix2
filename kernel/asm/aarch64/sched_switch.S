@@ -23,11 +23,19 @@ sched_switch_context:
     // 1. Set SP_EL1 to the kernel stack for exception handling.
     // 2. Set SP_EL0 to the user stack via SPSel trick.
     //    (`msr SP_EL0, xN` hangs under HVF, but SPSel works.)
+    // ISB after SPSel ensures pipeline sees the new SP alias.
     mov sp, x1                  // SP_EL1 = kernel stack
     ldr x2, [x0, #248]         // x2 = user SP
     msr SPSel, #0               // now SP refers to SP_EL0
+    isb
     mov sp, x2                  // SP_EL0 = user stack
     msr SPSel, #1               // back to SP_EL1 (= kernel stack)
+    isb
+
+    // Restore TPIDR_EL0 (user TLS pointer)
+    ldr x2, [x0, #272]
+    msr tpidr_el0, x2
+
     b .restore_gprs
 
 .set_kernel_sp:
@@ -36,8 +44,10 @@ sched_switch_context:
     // so set BOTH to the same value via SPSel trick.
     ldr x2, [x0, #248]
     msr SPSel, #0               // now SP refers to SP_EL0
+    isb
     mov sp, x2                  // SP_EL0 = thread's SP
     msr SPSel, #1               // back to SP_EL1
+    isb
     mov sp, x2                  // SP_EL1 = thread's SP
 
 .restore_gprs:

@@ -54,6 +54,10 @@
     // Save SPSR_EL1 (saved program status)
     mrs x0, spsr_el1
     str x0, [sp, #264]
+
+    // Save TPIDR_EL0 (user TLS pointer)
+    mrs x0, tpidr_el0
+    str x0, [sp, #272]
 .endm
 
 .macro RESTORE_REGS
@@ -108,12 +112,19 @@
     ldr x0, [sp, #256]
     msr elr_el1, x0
 
+    // Restore TPIDR_EL0 (user TLS pointer)
+    ldr x0, [sp, #272]
+    msr tpidr_el0, x0
+
     // Restore SP_EL0 from saved frame.
     // `msr SP_EL0, xN` hangs under HVF, so use SPSel trick.
+    // ISB after each SPSel change ensures pipeline sees the new SP alias.
     ldr x0, [sp, #248]
     msr SPSel, #0              // now 'sp' refers to SP_EL0
+    isb
     mov sp, x0                 // SP_EL0 = saved user stack pointer
     msr SPSel, #1              // back to SP_EL1 (kernel stack intact)
+    isb
 
     // Restore x30 (LR)
     ldr x30, [sp, #240]
