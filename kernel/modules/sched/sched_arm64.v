@@ -3,7 +3,6 @@ module sched
 
 import aarch64.cpu
 import aarch64.cpu.local as cpulocal
-import aarch64.gic
 import aarch64.timer
 import aarch64.uart
 import katomic
@@ -571,19 +570,16 @@ pub fn await() {
 	cpu.write_cntv_tval_el0(ticks)
 	cpu.write_cntv_ctl_el0(1)
 
-	// HVF doesn't inject IRQs to guest CPU. Use polling mode:
-	// keep interrupts disabled, poll CNTV_CTL ISTATUS, and call
-	// the GIC dispatch handler directly when the timer fires.
+	// Polling idle loop used on both QEMU/HVF and early Apple bring-up.
+	// Keep interrupts disabled, poll CNTV_CTL ISTATUS, and dispatch the
+	// scheduler timer handler directly when the timer fires.
 	cpu.interrupt_toggle(false)
 
 	for {
 		vctl := cpu.read_cntv_ctl_el0()
 		if vctl & 0x4 != 0 {
-			// Timer fired. Acknowledge via GIC and dispatch.
-			intid := gic.poll_iar1()
-			if intid < 1023 {
-				gic.dispatch_polled(intid, unsafe { nil })
-			}
+			// Timer fired. Dispatch scheduler in polling mode.
+			scheduler_timer_handler(unsafe { nil })
 
 			// Re-arm timer for next tick
 			cpu.write_cntv_tval_el0(ticks)
@@ -730,4 +726,3 @@ pub fn get_itimer_real(thrd &proc.Thread) (i64, i64) {
 
 	return 0, 0
 }
-

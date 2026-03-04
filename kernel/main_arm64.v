@@ -21,7 +21,6 @@ import sched
 import stat
 import pipe
 import futex
-import pci
 import socket
 import limine
 import gpu.agx.driver as agx_driver
@@ -41,10 +40,69 @@ __global (
 	volatile dtb_req = limine.LimineDTBRequest{
 		response: unsafe { nil }
 	}
+	minimal_apple_bringup = false
+	aic_timer_irq         = u32(3)
 )
 
 fn segfault_kill_process(gpr_state voidptr, status int) {
 	userland.syscall_exit(gpr_state, status)
+}
+
+fn be32(ptr voidptr) u32 {
+	p := unsafe { &u8(ptr) }
+	return unsafe {
+		(u32(p[0]) << 24) | (u32(p[1]) << 16) | (u32(p[2]) << 8) | u32(p[3])
+	}
+}
+
+// Read the AIC interrupt number for the virtual guest timer (CNTV) from
+// the arm,armv8-timer node's "interrupts" property.
+fn parse_aic_guest_virtual_timer_irq() ?u32 {
+	timer_node := devicetree.find_compatible('arm,armv8-timer') or { return none }
+	interrupts := devicetree.get_property(timer_node, 'interrupts') or { return none }
+	if interrupts.len < 16 || interrupts.len % 4 != 0 {
+		return none
+	}
+
+	total_cells := interrupts.len / 4
+	if total_cells < 8 || total_cells % 4 != 0 {
+		return none
+	}
+
+	cells_per_irq := total_cells / 4
+	if cells_per_irq < 3 {
+		return none
+	}
+
+	// Timer node encodes 4 interrupts in order:
+	//   phys, virt, hyp-phys, hyp-virt.
+	// The IRQ/FIQ number is the penultimate cell in each tuple.
+	irq_cell_off := cells_per_irq - 2
+	cell_index := cells_per_irq + irq_cell_off
+	if cell_index >= total_cells {
+		return none
+	}
+
+	return be32(unsafe { voidptr(u64(interrupts.data) + u64(cell_index * 4)) })
+}
+
+fn aic_hw_irq_handler(irq u32, gpr_state voidptr) {
+	if irq != aic_timer_irq {
+		return
+	}
+	timer_handler := sched.get_timer_handler()
+	timer_handler(gpr_state)
+}
+
+fn bootstrap_cpu0() {
+	print('bootstrapping CPU 0...\n')
+	mut cpu_local := unsafe { &cpulocal.Local(memory.malloc(sizeof(cpulocal.Local))) }
+	cpu_local.cpu_number = 0
+	cpu_local.timer_freq = cpu.read_cntfrq_el0()
+	cpu_locals << cpu_local
+	cpu.write_tpidr_el1(0)
+	cpu.init_fpu_globals()
+	print('CPU 0 bootstrap done\n')
 }
 
 fn kmain_thread() {
@@ -71,8 +129,8 @@ fn kmain_thread() {
 	initramfs.initialise()
 	print('kmain_thread: initramfs done\n')
 
-	// GPU and display drivers (Apple Silicon only, requires device tree)
-	if devicetree.is_available() {
+	// Keep Apple bring-up minimal until interrupt/device plumbing is stable.
+	if devicetree.is_available() && !minimal_apple_bringup {
 		print('kmain_thread: init GPU driver...\n')
 		agx_driver.initialise()
 		print('kmain_thread: GPU driver done\n')
@@ -80,6 +138,8 @@ fn kmain_thread() {
 		print('kmain_thread: init DCP driver...\n')
 		dcp.initialise()
 		print('kmain_thread: DCP driver done\n')
+	} else if devicetree.is_available() {
+		print('kmain_thread: skipping GPU/DCP (minimal Apple bring-up mode)\n')
 	} else {
 		print('kmain_thread: skipping GPU/DCP (no device tree)\n')
 	}
@@ -130,9 +190,12 @@ fn kmain() {
 	// Initialize the memory allocator.
 	memory.pmm_init()
 
-	// Init PL011 UART for serial debug (QEMU virt: 0x09000000)
-	uart.initialise(memory.get_hhdm_offset() + 0x09000000)
-	uart.puts(c'\n=== Vinix aarch64 booting ===\n')
+	// Init PL011 UART for QEMU virt serial debug (0x09000000).
+	// On Apple Silicon DT boots this MMIO region is invalid.
+	if dtb_req.response == unsafe { nil } {
+		uart.initialise(memory.get_hhdm_offset() + 0x09000000)
+		uart.puts(c'\n=== Vinix aarch64 booting ===\n')
+	}
 
 	// Call Vinit to initialise the runtime
 	C._vinit(0, 0)
@@ -154,6 +217,7 @@ fn kmain() {
 	// Parse device tree (replaces ACPI on Apple Silicon)
 	print('parsing device tree...\n')
 	mut have_dt := false
+	mut use_aic := false
 	if dtb_req.response != unsafe { nil } {
 		dtb_addr := dtb_req.response.dtb_addr
 		print('dtb response present\n')
@@ -170,11 +234,24 @@ fn kmain() {
 	// Apple-specific hardware init (only with device tree / Apple Silicon)
 	if have_dt {
 		// Apple Interrupt Controller
-		aic_phys := get_dt_base('apple,aic2', 0)
+		mut aic_phys := get_dt_base('apple,aic2', 0)
+		if aic_phys == 0 {
+			aic_phys = get_dt_base('apple,aic', 0)
+		}
 		if aic_phys != 0 {
 			print('init aic...\n')
 			aic.initialise(aic_phys)
+			if timer_irq := parse_aic_guest_virtual_timer_irq() {
+				aic_timer_irq = timer_irq
+			}
+			aic.register_hw_handler(aic_hw_irq_handler)
+			aic.unmask_irq(aic_timer_irq)
+			use_aic = true
+			minimal_apple_bringup = true
+			print('aic: timer irq ${aic_timer_irq}\n')
 			print('aic done\n')
+		} else {
+			print('no Apple AIC node found in device tree\n')
 		}
 
 		// Apple Power Manager
@@ -188,10 +265,14 @@ fn kmain() {
 		print('skipping Apple-specific HW init (no device tree)\n')
 	}
 
-	// Virtio-input keyboard (QEMU virt with -device virtio-keyboard-device)
-	print('init virtio-input...\n')
-	virtio_input.initialise(memory.get_hhdm_offset())
-	print('virtio-input done\n')
+	// Virtio-input keyboard probe is for the QEMU virt machine.
+	if !use_aic {
+		print('init virtio-input...\n')
+		virtio_input.initialise(memory.get_hhdm_offset())
+		print('virtio-input done\n')
+	} else {
+		print('skipping virtio-input (Apple bring-up path)\n')
+	}
 
 	// ARM Generic Timer (works on both QEMU virt and Apple Silicon)
 	print('init timer...\n')
@@ -199,37 +280,26 @@ fn kmain() {
 	print('timer done\n')
 
 	// Interrupt controller: GIC for QEMU virt, AIC for Apple Silicon
-	if !have_dt {
+	if !use_aic {
 		print('init gic (QEMU virt)...\n')
 		gic.initialise(memory.get_hhdm_offset())
 		print('gic done\n')
 	}
 
-	// PCI (requires ECAM base from device tree)
-	if have_dt {
-		print('init pci...\n')
-		pci.initialise()
-		print('pci done\n')
-	} else {
-		print('skipping PCI (no ECAM base)\n')
-	}
+	// ARM64 PCI ECAM setup is not wired yet; skip to avoid unsafe probing.
+	print('skipping PCI (ARM64 ECAM setup not implemented)\n')
 
 	// SMP (requires spin-table addresses from device tree)
-	if have_dt {
+	if use_aic {
+		print('skipping SMP (minimal Apple bring-up mode)\n')
+		bootstrap_cpu0()
+	} else if have_dt {
 		print('init smp...\n')
 		smp.initialise()
 		print('smp done\n')
 	} else {
 		print('skipping SMP (no device tree)\n')
-		// Bootstrap CPU 0 manually (normally done by SMP init)
-		print('bootstrapping CPU 0...\n')
-		mut cpu_local := unsafe { &cpulocal.Local(memory.malloc(sizeof(cpulocal.Local))) }
-		cpu_local.cpu_number = 0
-		cpu_local.timer_freq = cpu.read_cntfrq_el0()
-		cpu_locals << cpu_local
-		cpu.write_tpidr_el1(0)
-		cpu.init_fpu_globals()
-		print('CPU 0 bootstrap done\n')
+		bootstrap_cpu0()
 	}
 
 	print('init time...\n')
@@ -238,8 +308,10 @@ fn kmain() {
 
 	print('init sched...\n')
 	sched.initialise()
-	// Wire scheduler's timer handler to the interrupt controller
-	gic.set_timer_handler(sched.get_timer_handler())
+	// Wire scheduler timer callback for the active interrupt controller.
+	if !use_aic {
+		gic.set_timer_handler(sched.get_timer_handler())
+	}
 	print('sched done\n')
 
 	print('spawning kmain_thread via scheduler...\n')

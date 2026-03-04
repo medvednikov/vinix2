@@ -39,7 +39,7 @@ __global (
 	aic_base       = u64(0)
 	aic_nr_irqs    = u32(0)
 	aic_lock       klock.Lock
-	aic_hw_handler fn (u32)
+	aic_hw_handler fn (u32, voidptr)
 	aic_ipi_handler fn ()
 )
 
@@ -85,7 +85,7 @@ fn aic_dispatch(gpr_state voidptr) {
 			aic_event_type_hw {
 				irq := evt & aic_event_irq_mask
 				if aic_hw_handler != unsafe { nil } {
-					aic_hw_handler(irq)
+					aic_hw_handler(irq, gpr_state)
 				}
 			}
 			aic_event_type_ipi {
@@ -104,7 +104,7 @@ fn aic_dispatch(gpr_state voidptr) {
 }
 
 // Register a handler for hardware IRQs. The handler receives the IRQ number.
-pub fn register_hw_handler(handler fn (u32)) {
+pub fn register_hw_handler(handler fn (u32, voidptr)) {
 	aic_hw_handler = handler
 }
 
