@@ -159,8 +159,8 @@ pub fn (pt &UatPgtable) get_pte(iova u64, allocate bool) ?&u64 {
 	l1_idx := (iova >> 28) & u64(uat_ptes_per_page - 1)
 	// Level 2 index: bits [27:17]
 	l2_idx := (iova >> 17) & u64(uat_ptes_per_page - 1)
-	// Level 3 index: bits [16:14]
-	l3_idx := (iova >> uat_pg_shift) & u64((1 << 3) - 1) // 3 bits for L3
+	// Level 3 index: bits [24:14] (11 bits for 2048 entries)
+	l3_idx := (iova >> uat_pg_shift) & u64(uat_ptes_per_page - 1)
 
 	// --- Walk L1 ---
 	l1_virt := unsafe { &u64(u64(pt.l1) + higher_half) }

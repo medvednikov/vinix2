@@ -247,7 +247,6 @@ fn kmain() {
 			aic.register_hw_handler(aic_hw_irq_handler)
 			aic.unmask_irq(aic_timer_irq)
 			use_aic = true
-			minimal_apple_bringup = true
 			print('aic: timer irq ${aic_timer_irq}\n')
 			print('aic done\n')
 		} else {

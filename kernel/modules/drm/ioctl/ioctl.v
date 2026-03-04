@@ -20,16 +20,16 @@ pub const drm_ioctl_syncobj_timeline_wait = u32(0xCA)
 // ---- Asahi custom ioctl numbers (driver-specific, base 0x40) ----
 pub const drm_asahi_base = u32(0x40)
 
-pub const drm_asahi_get_params = u32(0x00)
-pub const drm_asahi_vm_create = u32(0x01)
-pub const drm_asahi_vm_destroy = u32(0x02)
-pub const drm_asahi_gem_create = u32(0x03)
-pub const drm_asahi_gem_mmap_offset = u32(0x04)
-pub const drm_asahi_gem_bind = u32(0x05)
-pub const drm_asahi_queue_create = u32(0x06)
-pub const drm_asahi_queue_destroy = u32(0x07)
-pub const drm_asahi_submit = u32(0x08)
-pub const drm_asahi_get_time = u32(0x09)
+pub const drm_asahi_get_params = drm_asahi_base + u32(0x00)
+pub const drm_asahi_vm_create = drm_asahi_base + u32(0x01)
+pub const drm_asahi_vm_destroy = drm_asahi_base + u32(0x02)
+pub const drm_asahi_gem_create = drm_asahi_base + u32(0x03)
+pub const drm_asahi_gem_mmap_offset = drm_asahi_base + u32(0x04)
+pub const drm_asahi_gem_bind = drm_asahi_base + u32(0x05)
+pub const drm_asahi_queue_create = drm_asahi_base + u32(0x06)
+pub const drm_asahi_queue_destroy = drm_asahi_base + u32(0x07)
+pub const drm_asahi_submit = drm_asahi_base + u32(0x08)
+pub const drm_asahi_get_time = drm_asahi_base + u32(0x09)
 
 // ---- Asahi ioctl data structures ----
 

@@ -14,15 +14,64 @@ import gpu.agx.mmu
 import gpu.agx.workqueue
 import gpu.agx.event
 import gpu.agx.queue
+import gpu.agx.gpu
 import klock
-import memory
 
 pub struct GpuFile {
 pub mut:
 	dev    &drm.DrmDevice             = unsafe { nil }
-	vm     &mmu.UatContext             = unsafe { nil }
+	vm     &mmu.UatContext            = unsafe { nil }
 	queues []&workqueue.WorkQueue
 	lock   klock.Lock
+}
+
+__global (
+	file_map_lock klock.Lock
+	file_map = map[u64]&GpuFile{}
+)
+
+fn get_or_create_file(handle voidptr, dev &drm.DrmDevice) ?&GpuFile {
+	if handle == unsafe { nil } {
+		return none
+	}
+
+	key := u64(handle)
+
+	file_map_lock.acquire()
+	if key in file_map {
+		f := file_map[key] or {
+			file_map_lock.release()
+			return none
+		}
+		file_map_lock.release()
+		return f
+	}
+	file_map_lock.release()
+
+	f := new_gpu_file(dev) or { return none }
+
+	file_map_lock.acquire()
+	file_map[key] = f
+	file_map_lock.release()
+	return f
+}
+
+pub fn release_handle(_dev &drm.DrmDevice, handle voidptr) {
+	if handle == unsafe { nil } {
+		return
+	}
+	key := u64(handle)
+
+	file_map_lock.acquire()
+	f := file_map[key] or {
+		file_map_lock.release()
+		return
+	}
+	file_map.delete(key)
+	file_map_lock.release()
+
+	mut ff := unsafe { f }
+	ff.close()
 }
 
 // Create a new GPU file associated with a DRM device.
@@ -33,7 +82,7 @@ pub fn new_gpu_file(dev &drm.DrmDevice) ?&GpuFile {
 	}
 
 	// Allocate a VM context from the UAT manager
-	mgr := mmu.uat_mgr
+	mgr := uat_mgr
 	if mgr == unsafe { nil } {
 		C.printf(c'agx file: UAT manager not initialized\n')
 		return none
@@ -44,6 +93,7 @@ pub fn new_gpu_file(dev &drm.DrmDevice) ?&GpuFile {
 		C.printf(c'agx file: failed to allocate VM context\n')
 		return none
 	}
+	m.bind_context(vm)
 
 	return &GpuFile{
 		dev: unsafe { dev }
@@ -66,7 +116,7 @@ pub fn (mut f GpuFile) close() {
 
 	// Destroy the VM context
 	if f.vm != unsafe { nil } {
-		mgr := mmu.uat_mgr
+		mgr := uat_mgr
 		if mgr != unsafe { nil } {
 			mut m := unsafe { mgr }
 			m.destroy_context(f.vm)
@@ -102,7 +152,7 @@ pub fn (f &GpuFile) ioctl_get_params(data &ioctl.DrmAsahiGetParams) int {
 pub fn (f &GpuFile) ioctl_vm_create(data &ioctl.DrmAsahiVmCreate) int {
 	mut vm := unsafe { data }
 
-	mgr := mmu.uat_mgr
+	mgr := uat_mgr
 	if mgr == unsafe { nil } {
 		return -19 // ENODEV
 	}
@@ -111,6 +161,7 @@ pub fn (f &GpuFile) ioctl_vm_create(data &ioctl.DrmAsahiVmCreate) int {
 	ctx := m.create_context() or {
 		return -12 // ENOMEM
 	}
+	m.bind_context(ctx)
 
 	vm.vm_id = ctx.id
 	return 0
@@ -120,7 +171,7 @@ pub fn (f &GpuFile) ioctl_vm_create(data &ioctl.DrmAsahiVmCreate) int {
 pub fn (f &GpuFile) ioctl_vm_destroy(data &ioctl.DrmAsahiVmDestroy) int {
 	vm := unsafe { data }
 
-	mgr := mmu.uat_mgr
+	mgr := uat_mgr
 	if mgr == unsafe { nil } {
 		return -19 // ENODEV
 	}
@@ -128,6 +179,9 @@ pub fn (f &GpuFile) ioctl_vm_destroy(data &ioctl.DrmAsahiVmDestroy) int {
 	// Look up and destroy the context by ID
 	// The UAT manager validates the ID range
 	mut m := unsafe { mgr }
+	if vm.vm_id >= mmu.uat_num_contexts {
+		return -22 // EINVAL
+	}
 	ctx := m.contexts[vm.vm_id]
 	if ctx == unsafe { nil } {
 		return -22 // EINVAL
@@ -169,12 +223,15 @@ pub fn (f &GpuFile) ioctl_gem_bind(data &ioctl.DrmAsahiGemBind) int {
 		return -2 // ENOENT
 	}
 
-	mgr := mmu.uat_mgr
+	mgr := uat_mgr
 	if mgr == unsafe { nil } {
 		return -19 // ENODEV
 	}
 
 	// Look up the target VM context
+	if bind.vm_id >= mmu.uat_num_contexts {
+		return -22 // EINVAL
+	}
 	ctx := mgr.contexts[bind.vm_id]
 	if ctx == unsafe { nil } {
 		return -22 // EINVAL
@@ -189,6 +246,8 @@ pub fn (f &GpuFile) ioctl_gem_bind(data &ioctl.DrmAsahiGemBind) int {
 	if !pt.map(bind.addr, obj.phys_addr + bind.offset, bind.range, 0x43) {
 		return -12 // ENOMEM
 	}
+	mut m := unsafe { mgr }
+	m.flush(ctx)
 
 	return 0
 }
@@ -239,7 +298,7 @@ pub fn (mut f GpuFile) ioctl_submit(data &ioctl.DrmAsahiSubmit) int {
 	mut target_q := unsafe { &workqueue.WorkQueue(nil) }
 	for q in f.queues {
 		if q.id == submit.queue_id {
-			target_q = q
+			target_q = unsafe { q }
 			break
 		}
 	}
@@ -268,15 +327,21 @@ pub fn (mut f GpuFile) ioctl_submit(data &ioctl.DrmAsahiSubmit) int {
 	fence := syncobj.new_fence(0, 0)
 
 	// Allocate a stamp slot from the event manager for GPU completion tracking
-	stamp_idx := event.gpu_event_mgr.alloc_stamp() or {
+	stamp_idx := gpu_event_mgr.alloc_stamp() or {
 		return -12 // ENOMEM
 	}
-	stamp_value := event.gpu_event_mgr.next_stamp_value()
-	stamp_addr := event.gpu_event_mgr.get_stamp_addr(stamp_idx)
-	event.gpu_event_mgr.set_fence(stamp_idx, fence)
+	stamp_value := gpu_event_mgr.next_stamp_value()
+	stamp_addr := gpu_event_mgr.get_stamp_addr(stamp_idx)
+	gpu_event_mgr.set_fence(stamp_idx, fence)
+	gpu_event_mgr.set_expected(stamp_idx, stamp_value)
 
 	// Process each command in the array
 	cmd_ptr := submit.cmds
+	mut tq := unsafe { target_q }
+	mut mgr := gpu.get_global_manager() or {
+		gpu_event_mgr.free_stamp(stamp_idx)
+		return -19 // ENODEV
+	}
 	for ci := u32(0); ci < submit.cmd_count; ci++ {
 		cmd := unsafe { &ioctl.DrmAsahiCmd(cmd_ptr + u64(ci) * sizeof(ioctl.DrmAsahiCmd)) }
 
@@ -307,22 +372,28 @@ pub fn (mut f GpuFile) ioctl_submit(data &ioctl.DrmAsahiSubmit) int {
 				}
 
 				if !queue.validate_render_cmd(&render_cmd) {
-					event.gpu_event_mgr.free_stamp(stamp_idx)
+					gpu_event_mgr.free_stamp(stamp_idx)
 					return -22 // EINVAL
 				}
 
 				// Create work item and submit to queue
-				item := &workqueue.WorkItem{
+				mut item := &workqueue.WorkItem{
 					cmd_type:    0
 					stamp_value: stamp_value
 					fence:       fence
 					timeout_ns:  5_000_000_000
 				}
 
-				mut tq := unsafe { target_q }
-				_ := tq.submit(item) or {
-					event.gpu_event_mgr.free_stamp(stamp_idx)
+				slot := tq.submit(item) or {
+					gpu_event_mgr.free_stamp(stamp_idx)
 					return -16 // EBUSY
+				}
+				item.slot = slot
+
+				if !mgr.submit_render(&render_cmd, tq.priority) {
+					tq.complete(slot, workqueue.work_err_channel_error)
+					gpu_event_mgr.free_stamp(stamp_idx)
+					return -5 // EIO
 				}
 			}
 			ioctl.asahi_cmd_compute {
@@ -345,25 +416,31 @@ pub fn (mut f GpuFile) ioctl_submit(data &ioctl.DrmAsahiSubmit) int {
 				}
 
 				if !queue.validate_compute_cmd(&compute_cmd) {
-					event.gpu_event_mgr.free_stamp(stamp_idx)
+					gpu_event_mgr.free_stamp(stamp_idx)
 					return -22 // EINVAL
 				}
 
-				item := &workqueue.WorkItem{
+				mut item := &workqueue.WorkItem{
 					cmd_type:    2
 					stamp_value: stamp_value
 					fence:       fence
 					timeout_ns:  5_000_000_000
 				}
 
-				mut tq := unsafe { target_q }
-				_ := tq.submit(item) or {
-					event.gpu_event_mgr.free_stamp(stamp_idx)
+				slot := tq.submit(item) or {
+					gpu_event_mgr.free_stamp(stamp_idx)
 					return -16 // EBUSY
+				}
+				item.slot = slot
+
+				if !mgr.submit_compute(&compute_cmd, tq.priority) {
+					tq.complete(slot, workqueue.work_err_channel_error)
+					gpu_event_mgr.free_stamp(stamp_idx)
+					return -5 // EIO
 				}
 			}
 			else {
-				event.gpu_event_mgr.free_stamp(stamp_idx)
+				gpu_event_mgr.free_stamp(stamp_idx)
 				return -22 // EINVAL: unknown command type
 			}
 		}
@@ -379,4 +456,70 @@ pub fn (mut f GpuFile) ioctl_submit(data &ioctl.DrmAsahiSubmit) int {
 	}
 
 	return 0
+}
+
+fn dispatch(handle voidptr, dev &drm.DrmDevice) ?&GpuFile {
+	return get_or_create_file(handle, dev)
+}
+
+fn ioctl_get_params_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	return f.ioctl_get_params(unsafe { &ioctl.DrmAsahiGetParams(data) })
+}
+
+fn ioctl_vm_create_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	return f.ioctl_vm_create(unsafe { &ioctl.DrmAsahiVmCreate(data) })
+}
+
+fn ioctl_vm_destroy_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	return f.ioctl_vm_destroy(unsafe { &ioctl.DrmAsahiVmDestroy(data) })
+}
+
+fn ioctl_gem_create_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	return f.ioctl_gem_create(unsafe { &ioctl.DrmAsahiGemCreate(data) })
+}
+
+fn ioctl_gem_mmap_offset_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	return f.ioctl_gem_mmap_offset(unsafe { &ioctl.DrmAsahiGemMmapOffset(data) })
+}
+
+fn ioctl_gem_bind_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	return f.ioctl_gem_bind(unsafe { &ioctl.DrmAsahiGemBind(data) })
+}
+
+fn ioctl_queue_create_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	mut ff := unsafe { f }
+	return ff.ioctl_queue_create(unsafe { &ioctl.DrmAsahiQueueCreate(data) })
+}
+
+fn ioctl_queue_destroy_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	mut ff := unsafe { f }
+	return ff.ioctl_queue_destroy(unsafe { &ioctl.DrmAsahiQueueDestroy(data) })
+}
+
+fn ioctl_submit_handler(dev &drm.DrmDevice, handle voidptr, data voidptr) int {
+	f := dispatch(handle, dev) or { return -19 }
+	mut ff := unsafe { f }
+	return ff.ioctl_submit(unsafe { &ioctl.DrmAsahiSubmit(data) })
+}
+
+pub fn drm_ioctls() []drm.DrmIoctl {
+	return [
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_get_params, handler: ioctl_get_params_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_vm_create, handler: ioctl_vm_create_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_vm_destroy, handler: ioctl_vm_destroy_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_gem_create, handler: ioctl_gem_create_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_gem_mmap_offset, handler: ioctl_gem_mmap_offset_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_gem_bind, handler: ioctl_gem_bind_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_queue_create, handler: ioctl_queue_create_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_queue_destroy, handler: ioctl_queue_destroy_handler},
+		drm.DrmIoctl{cmd: ioctl.drm_asahi_submit, handler: ioctl_submit_handler},
+	]
 }

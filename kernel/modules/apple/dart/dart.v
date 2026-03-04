@@ -41,9 +41,15 @@ const dart_page_shift = u32(14) // 16KB = 1 << 14
 const dart_page_size = u64(1) << dart_page_shift
 const dart_page_mask = dart_page_size - 1
 
-// 3-level page tables, each level has 2048 entries (11 bits per level)
-const dart_level_bits = u32(11)
-const dart_level_entries = u32(1) << dart_level_bits
+// t8103 DART uses a 2-level scheme with 16KB pages:
+//   L1 index: bits [38:25] (14 bits)
+//   L2 index: bits [24:14] (11 bits, leaf)
+const dart_l1_bits = u32(14)
+const dart_l1_entries = u32(1) << dart_l1_bits
+const dart_l2_bits = u32(11)
+const dart_l2_entries = u32(1) << dart_l2_bits
+const dart_l1_pages = u64((dart_l1_entries * 8 + 4095) / 4096) // 128 KiB
+const dart_l2_pages = u64(4) // 16 KiB
 
 pub struct DART {
 pub mut:
@@ -59,10 +65,13 @@ pub fn new_dart(base u64, stream_id u8) DART {
 		stream_id: stream_id
 	}
 
-	// Allocate L1 page table (needs 4 contiguous 4KB pages for 16KB)
-	d.l1_table = memory.pmm_alloc(4)
+	// Allocate the L1 table for full 14-bit root indexing.
+	d.l1_table = memory.pmm_alloc(dart_l1_pages)
 	if d.l1_table == unsafe { nil } {
 		panic('dart: Failed to allocate L1 page table')
+	}
+	unsafe {
+		C.memset(voidptr(u64(d.l1_table) + higher_half), 0, dart_l1_pages * 4096)
 	}
 
 	println('dart: DART at 0x${base:x}, stream ${stream_id}')
@@ -122,12 +131,8 @@ pub fn (mut d DART) map(iova u64, phys u64, size u64) bool {
 }
 
 fn (mut d DART) map_page(iova u64, phys u64) bool {
-	// Extract indices for 3-level walk
-	// [38:28] = L1 index, [27:17] = L2 index, [16:14] = L3 index (for 16KB pages)
-	// Actually for DART t8103: [38:25] L1, [24:14] L2 (2-level with 16KB pages)
-	// Simplified to 2-level for t8103 DART
-	l1_idx := (iova >> 25) & u64(dart_level_entries - 1)
-	l2_idx := (iova >> dart_page_shift) & u64(dart_level_entries - 1)
+	l1_idx := (iova >> 25) & u64(dart_l1_entries - 1)
+	l2_idx := (iova >> dart_page_shift) & u64(dart_l2_entries - 1)
 
 	// Get L2 table
 	l1_p := unsafe { &u64(u64(d.l1_table) + higher_half) }
@@ -138,15 +143,18 @@ fn (mut d DART) map_page(iova u64, phys u64) bool {
 		l2_phys := l1_entry & ~u64(0x3fff) // Mask out flags, get table address
 		l2_table = unsafe { &u64(l2_phys) }
 	} else {
-		// Allocate L2 table (4 contiguous 4KB pages for 16KB alignment)
-		l2_table = memory.pmm_alloc(4)
-		if l2_table == unsafe { nil } {
-			return false
+			// Allocate L2 table (16KB leaf table)
+			l2_table = memory.pmm_alloc(dart_l2_pages)
+			if l2_table == unsafe { nil } {
+				return false
+			}
+			unsafe {
+				C.memset(voidptr(u64(l2_table) + higher_half), 0, dart_l2_pages * 4096)
+			}
+			unsafe {
+				l1_p[l1_idx] = u64(l2_table) | dart_pte_valid | dart_pte_table
+			}
 		}
-		unsafe {
-			l1_p[l1_idx] = u64(l2_table) | dart_pte_valid | dart_pte_table
-		}
-	}
 
 	// Set L2 (leaf) entry
 	l2_p := unsafe { &u64(u64(l2_table) + higher_half) }
@@ -175,8 +183,8 @@ pub fn (mut d DART) unmap(iova u64, size u64) {
 }
 
 fn (mut d DART) unmap_page(iova u64) {
-	l1_idx := (iova >> 25) & u64(dart_level_entries - 1)
-	l2_idx := (iova >> dart_page_shift) & u64(dart_level_entries - 1)
+	l1_idx := (iova >> 25) & u64(dart_l1_entries - 1)
+	l2_idx := (iova >> dart_page_shift) & u64(dart_l2_entries - 1)
 
 	l1_p := unsafe { &u64(u64(d.l1_table) + higher_half) }
 	l1_entry := unsafe { l1_p[l1_idx] }
@@ -207,8 +215,8 @@ pub fn (mut d DART) flush_tlb() {
 
 // Translate an IOVA to physical address (for debugging)
 pub fn (d &DART) translate(iova u64) ?u64 {
-	l1_idx := (iova >> 25) & u64(dart_level_entries - 1)
-	l2_idx := (iova >> dart_page_shift) & u64(dart_level_entries - 1)
+	l1_idx := (iova >> 25) & u64(dart_l1_entries - 1)
+	l2_idx := (iova >> dart_page_shift) & u64(dart_l2_entries - 1)
 
 	l1_p := unsafe { &u64(u64(d.l1_table) + higher_half) }
 	l1_entry := unsafe { l1_p[l1_idx] }

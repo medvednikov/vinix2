@@ -111,6 +111,20 @@ pub fn (mut em EventManager) set_fence(index u32, fence &syncobj.DmaFence) {
 	em.stamps[index].fence = unsafe { fence }
 }
 
+// Set the expected completion value for a stamp slot.
+pub fn (mut em EventManager) set_expected(index u32, value u32) {
+	if index >= max_stamps {
+		return
+	}
+
+	em.lock.acquire()
+	defer {
+		em.lock.release()
+	}
+
+	em.stamps[index].value = value
+}
+
 // Check whether a stamp slot has been completed by the GPU.
 // Reads the stamp value from shared memory and signals the associated
 // fence if the written value matches or exceeds the expected value.

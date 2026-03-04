@@ -538,7 +538,7 @@ exec xclock -geometry 400x400+50+50
 XINITRC
     chmod +x "$STAGING/root/.xinitrc"
 
-    # OpenGL triangle sample (software Mesa/llvmpipe in QEMU)
+    # OpenGL triangle sample
     cat > "$STAGING/root/gl_triangle.c" << 'GLEOF'
 #if defined(__has_include)
 #  if __has_include(<GL/freeglut.h>)
@@ -610,7 +610,9 @@ exec "$target"
 EOF
 chmod +x /tmp/.xinitrc.gl
 
-export LIBGL_ALWAYS_SOFTWARE=1
+if [ "${VINIX_FORCE_SOFTWARE_GL:-0}" = "1" ]; then
+    export LIBGL_ALWAYS_SOFTWARE=1
+fi
 echo "run-gl-triangle: starting X11 session"
 exec /usr/bin/startx /tmp/.xinitrc.gl
 GLRUN

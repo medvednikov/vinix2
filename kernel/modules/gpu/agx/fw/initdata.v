@@ -14,10 +14,10 @@ pub mut:
 	ver_info       [8]u32 // version info block
 	unk_20         u64
 	unk_28         u64
-	regionA_addr   u64
+	region_a_addr  u64
 	unk_38         u64
-	regionB_addr   u64
-	regionC_addr   u64
+	region_b_addr  u64
+	region_c_addr  u64
 	fw_status_addr u64
 	unk_58         u64
 	unk_60         u64
@@ -134,6 +134,16 @@ pub fn build_initdata(cfg &hw.HwConfig, channel_base u64, log_base u64, ktrace_b
 	data.ver_info[0] = fw_ver_major
 	data.ver_info[1] = fw_ver_minor
 	data.ver_info[2] = fw_ver_patch
+	data.ver_info[3] = cfg.chip_id
+
+	// Seed key pointers; caller patches final in-memory offsets.
+	data.region_a_addr = channel_base
+	data.region_b_addr = channel_base + 0x400
+	data.region_c_addr = channel_base + 0x800
+	data.fw_status_addr = channel_base + 0x1000
+	data.unk_20 = log_base
+	data.unk_28 = ktrace_base
+	data.unk_38 = stats_base
 
 	return data
 }
@@ -162,6 +172,8 @@ pub fn build_region_b(cfg &hw.HwConfig) RegionB {
 	rb.gpu_variant = u32(cfg.gpu_variant)
 	rb.gpu_rev = u32(cfg.gpu_rev)
 	rb.chip_id = cfg.chip_id
+	rb.pwr_config_addr = cfg.shared_region_base
+	rb.io_mappings_addr = cfg.shared_region_base + 0x8000
 
 	return rb
 }

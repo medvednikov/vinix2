@@ -38,10 +38,10 @@ pub mut:
 	id             u32
 	vm_id          u32
 	priority       u32
-	ring_addr      u64 // ring buffer GPU VA
-	ring_phys      u64
-	ring_size      u32
-	slots          [max_job_slots]?&WorkItem
+		ring_addr      u64 // ring buffer GPU VA
+		ring_phys      u64
+		ring_size      u32
+		slots          [max_job_slots]&WorkItem
 	next_slot      u32
 	completed_slot u32
 	pending_count  u32
@@ -109,11 +109,10 @@ pub fn (mut wq WorkQueue) complete(slot u32, error u32) {
 	}
 
 	item_opt := wq.slots[slot]
-	if item_opt == none {
+	if item_opt == unsafe { nil } {
 		return
 	}
-
-	mut item := item_opt or { return }
+	mut item := unsafe { item_opt }
 	item.completed = true
 	item.error = error
 
@@ -132,14 +131,14 @@ pub fn (mut wq WorkQueue) complete(slot u32, error u32) {
 	wq.completed_slot = slot
 
 	// Free the slot
-	wq.slots[slot] = none
+	wq.slots[slot] = unsafe { nil }
 }
 
 // Find the next free slot in the work queue. Caller must hold the lock.
 fn (wq &WorkQueue) get_next_slot_locked() ?u32 {
 	for i := u32(0); i < max_job_slots; i++ {
 		idx := (wq.next_slot + i) % max_job_slots
-		if wq.slots[idx] == none {
+		if wq.slots[idx] == unsafe { nil } {
 			return idx
 		}
 	}
@@ -176,14 +175,15 @@ pub fn (mut wq WorkQueue) destroy() {
 	// Signal any remaining fences with an error
 	for i := u32(0); i < max_job_slots; i++ {
 		item_opt := wq.slots[i]
-		if item_opt != none {
-			item := item_opt or { continue }
-			if item.fence != unsafe { nil } && !item.completed {
-				// Signal fence so waiters do not hang
-				syncobj.signal(item.fence)
-			}
-			wq.slots[i] = none
+		if item_opt == unsafe { nil } {
+			continue
 		}
+		item := unsafe { item_opt }
+		if item.fence != unsafe { nil } && !item.completed {
+			// Signal fence so waiters do not hang
+			syncobj.signal(item.fence)
+		}
+		wq.slots[i] = unsafe { nil }
 	}
 
 	wq.pending_count = 0

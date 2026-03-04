@@ -12,6 +12,7 @@ import gpu.agx.hw
 import gpu.agx.regs
 import gpu.agx.mmu
 import gpu.agx.event
+import gpu.agx.file as agx_file
 import gpu.dcp
 import drm
 import apple.rtkit
@@ -103,6 +104,17 @@ pub fn initialise() {
 		return
 	}
 	stamp_va := u64(0x10_0000)
+	stamp_size := stamp_pages * page_size
+	if !gpu_dart.map(stamp_va, stamp_phys, stamp_size) {
+		println('agx: Failed to map stamp buffer in DART')
+		return
+	}
+	if uat_mgr != unsafe { nil } {
+		if !uat_mgr.map_kernel(stamp_va, stamp_phys, stamp_size, 0x43) {
+			println('agx: Failed to map stamp buffer in UAT')
+			return
+		}
+	}
 	gpu_event_mgr = event.new_event_manager(stamp_va, stamp_phys)
 
 	// Step 7: Create GPU resources, RTKit, and GpuManager
@@ -121,6 +133,7 @@ pub fn initialise() {
 	}
 
 	agx_driver_inst.gpu = &mgr
+	gpu.set_global_manager(agx_driver_inst.gpu)
 
 	// Step 10: Register DRM driver (name "asahi", features GEM|RENDER|COMPUTE)
 	agx_drm_driver := &drm.DrmDriver{
@@ -130,6 +143,8 @@ pub fn initialise() {
 		minor:      0
 		patchlevel: 0
 		features:   drm.driver_gem | drm.driver_render | drm.driver_compute
+		ioctls:     agx_file.drm_ioctls()
+		file_close: agx_file.release_handle
 	}
 
 	agx_driver_inst.drm_dev = drm.register_driver(agx_drm_driver) or {
@@ -162,6 +177,7 @@ pub fn shutdown() {
 	if agx_driver_inst.gpu != unsafe { nil } {
 		mut g := unsafe { agx_driver_inst.gpu }
 		g.shutdown()
+		gpu.set_global_manager(unsafe { nil })
 		agx_driver_inst.gpu = unsafe { nil }
 	}
 
